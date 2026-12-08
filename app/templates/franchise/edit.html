@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ invoice.invoiceNumber }} - {{ branding.appName }}{% endblock %}
+{% block content %}
+<h1>Edit invoice {{ invoice.invoiceNumber }}</h1>
+<p class="text-muted">{{ invoice.franchiseName }}{% if invoice.location %} &mdash; {{ invoice.location }}{% endif %}. Change a quantity, tick Remove to take a dish off, or add a dish below. Rates stay as they were on this invoice; a dish you add uses today's cost.</p>
+
+<form method="post" action="{{ url_for('franchise.edit', invoice_id=invoice.id) }}" data-franchise-form class="card" style="max-width:820px;">
+  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+  <div class="flex-row" style="align-items:flex-end;margin-bottom:14px;">
+    <label class="field" style="width:auto;margin:0;"><span>Shipment</span>
+      <select name="shipmentId" style="min-width:200px;">
+        {% for s in shipments %}<option value="{{ s.id }}" {{ 'selected' if s.id == invoice.shipmentId else '' }}>{{ s.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field" style="width:auto;margin:0;"><span>Date</span><input type="date" name="invoiceDate" value="{{ invoice.invoiceDate }}" required></label>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Dish</th><th class="num">Cost per kg</th><th class="num">Qty (kg)</th><th class="num">Amount</th><th>Remove</th></tr></thead>
+      <tbody>
+        {% for l in invoice.lines %}
+        <tr class="js-line">
+          <td>{{ l.dishName }}</td>
+          <td class="num">{{ l.ratePerKg | money_grouped }}</td>
+          <td class="num"><input type="number" name="kg_{{ l.id }}" class="js-kg" data-rate="{{ l.ratePerKg }}" value="{{ l.qtyKg | fmt }}" min="0" step="any" inputmode="decimal" aria-label="Kg of {{ l.dishName }}" style="width:100px;text-align:right;"></td>
+          <td class="num js-amount">&ndash;</td>
+          <td><label style="margin:0;display:inline-flex;gap:6px;align-items:center;"><input type="checkbox" name="remove_{{ l.id }}" class="js-remove" style="width:auto;"> Remove</label></td>
+        </tr>
+        {% endfor %}
+        {% for d in addable %}
+        <tr class="js-line">
+          <td>{{ d.name }} <span class="badge badge-muted">add</span></td>
+          <td class="num">{{ d.costPerKg | money_grouped }}</td>
+          <td class="num"><input type="number" name="add_{{ d.id }}" class="js-kg" data-rate="{{ d.costPerKg }}" min="0" step="any" inputmode="decimal" aria-label="Kg of {{ d.name }}" style="width:100px;text-align:right;"></td>
+          <td class="num js-amount">&ndash;</td>
+          <td></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="flex-row" style="justify-content:space-between;align-items:flex-start;margin-top:16px;">
+    <label class="field" style="width:auto;margin:0;"><span>GST</span>
+      <select name="gst" style="min-width:140px;">
+        {% for r in gst_rates %}<option value="{{ r }}" {{ 'selected' if r == (invoice.gstRate | int) else '' }}>{{ gst_labels[r] }}</option>{% endfor %}
+      </select>
+    </label>
+    <table class="totals-table">
+      <tr><td>Subtotal</td><td class="num js-subtotal">{{ invoice.subtotal | money_grouped }}</td></tr>
+      <tr><td>GST</td><td class="num js-gst-amount">{{ invoice.gstAmount | money_grouped }}</td></tr>
+      <tr><td>Total</td><td class="num js-total">{{ invoice.total | money_grouped }}</td></tr>
+    </table>
+  </div>
+
+  <div class="flex-row" style="margin-top:16px;">
+    <button type="submit" class="btn btn-primary">Save changes</button>
+    <a href="{{ url_for('franchise.invoice', invoice_id=invoice.id) }}" class="btn">Cancel</a>
+  </div>
+</form>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/franchise-transfer.js') }}"></script>{% endblock %}

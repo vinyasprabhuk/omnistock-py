@@ -424,3 +424,28 @@ tr:hover td { background: var(--muted); }
   .flex-row { gap: 10px; }
   .wastage-layout-grid.has-log-col { grid-template-columns: 1fr; }
 }
+
+/* --- Franchise transfer --- */
+.shipment-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.shipment-pills label { display: inline-flex; align-items: center; margin: 0; cursor: pointer; }
+.shipment-pills input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.shipment-pills span {
+  padding: 8px 16px; border: 1px solid var(--border); border-radius: 999px; font-weight: 600; font-size: 0.85rem;
+  background: var(--background); color: var(--foreground);
+}
+.shipment-pills input:checked + span { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.shipment-pills input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }
+.line-removed td { opacity: 0.45; text-decoration: line-through; }
+.totals-table { width: auto; margin-left: auto; min-width: 260px; }
+.totals-table td { border-bottom: none; padding: 4px 12px; }
+.totals-table tr:last-child td { font-weight: 700; font-size: 1rem; border-top: 1px solid var(--border); }
+.invoice-sheet { max-width: 820px; }
+.invoice-head { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; margin-bottom: 18px; }
+.invoice-head h2 { margin: 0 0 4px; }
+.invoice-party p { margin: 2px 0; }
+
+@media print {
+  .app-nav, .flash-stack, .no-print { display: none !important; }
+  .invoice-sheet.card { box-shadow: none; border: none; padding: 0; }
+  body { background: #fff; }
+}

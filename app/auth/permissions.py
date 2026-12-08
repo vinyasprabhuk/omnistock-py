@@ -18,6 +18,7 @@ ROUTE_ACCESS: list[tuple[str, list[str]]] = [
     ("/kitchen", ["ADMIN", "MANAGER", "KITCHEN"]),
     ("/intent", ["ADMIN"]),
     ("/recipe", ["ADMIN"]),
+    ("/franchise", ["ADMIN", "MANAGER"]),
     ("/requirements", ["ADMIN", "MANAGER", "VIEWER"]),
     ("/inventory", ["ADMIN", "MANAGER", "STORE", "VIEWER"]),
     ("/opening-stock", ["ADMIN", "MANAGER", "STORE", "KITCHEN"]),
