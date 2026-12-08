@@ -446,13 +446,34 @@ class TestEditInvoice:
         inv = svc.get_invoice(full_db_conn, inv_id)
         assert (inv["gstRate"], inv["gstAmount"], inv["total"]) == (18, 180, 1180)
 
-    def test_shipment_and_date_cannot_be_changed(self, full_app, full_db_conn, setup_data):
+    def test_the_date_can_be_changed_but_not_the_shipment(self, full_app, full_db_conn, setup_data):
         d = setup_data
         client = _client(full_app, full_db_conn)
         inv_id = _make_invoice(full_db_conn, d, idli="2", date="2026-12-08")
-        _post(client, f"/franchise/invoices/{inv_id}/edit", gst="0", shipmentId=d["evening"], invoiceDate="2026-12-20")
+        html = client.get(f"/franchise/invoices/{inv_id}/edit").get_data(as_text=True)
+        assert 'name="invoiceDate" value="2026-12-08"' in html and 'name="shipmentId"' not in html
+        _post(client, f"/franchise/invoices/{inv_id}/edit", gst="0", invoiceDate="2026-12-02", shipmentId=d["evening"])
         inv = svc.get_invoice(full_db_conn, inv_id)
-        assert (inv["shipmentName"], inv["invoiceDate"]) == ("Morning Shipment", "2026-12-08")
+        assert (inv["shipmentName"], inv["invoiceDate"]) == ("Morning Shipment", "2026-12-02")
+
+    def test_a_blank_date_keeps_the_current_one_and_a_bad_one_changes_nothing(self, full_app, full_db_conn, setup_data):
+        client = _client(full_app, full_db_conn)
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="2", date="2026-12-08")
+        _post(client, f"/franchise/invoices/{inv_id}/edit", gst="5", invoiceDate="")
+        inv = svc.get_invoice(full_db_conn, inv_id)
+        assert (inv["invoiceDate"], inv["gstRate"]) == ("2026-12-08", 5)
+        html = _post(client, f"/franchise/invoices/{inv_id}/edit", gst="18", invoiceDate="2026-13-40").get_data(as_text=True)
+        assert "valid date" in html
+        inv = svc.get_invoice(full_db_conn, inv_id)
+        assert (inv["invoiceDate"], inv["gstRate"]) == ("2026-12-08", 5)
+
+    def test_changing_the_date_moves_it_on_the_dashboard_and_in_the_unpaid_age(self, full_app, full_db_conn, setup_data):
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="2", date=today_key())
+        assert svc.get_invoice(full_db_conn, inv_id)["daysUnpaid"] == 0
+        svc.update_invoice(full_db_conn, inv_id, "0", set(), {}, shift_date_key(today_key(), -6))
+        assert svc.get_invoice(full_db_conn, inv_id)["daysUnpaid"] == 6
+        days = svc.shipment_days(full_db_conn, setup_data["outlet"], shift_date_key(today_key(), -6), shift_date_key(today_key(), -6))
+        assert days["invoiceCount"] == 1 and days["days"][0]["date"] == shift_date_key(today_key(), -6)
 
     def test_cannot_remove_every_item_and_nothing_changes(self, full_app, full_db_conn, setup_data):
         inv_id = _make_invoice(full_db_conn, setup_data, idli="2")
@@ -605,3 +626,99 @@ class TestWhatsAppIndent:
         client = full_app.test_client()
         login(client, franchisee, "franchise-pass-1")
         assert "wa.me" not in client.get(f"/shipments/invoices/{inv_id}").get_data(as_text=True)
+
+
+class TestDeleteInvoice:
+    """Admin can delete an invoice (it leaves every list and total, its number stays used)
+    and restore it; Manager can edit but not delete."""
+
+    def _two(self, conn, d):
+        return (_make_invoice(conn, d, idli="2"), _make_invoice(conn, d, shipment="evening", sambar="4"))  # 400 and 602
+
+    def test_deleting_takes_it_out_of_the_list_and_the_summary(self, full_app, full_db_conn, setup_data):
+        a, b = self._two(full_db_conn, setup_data)
+        client = _client(full_app, full_db_conn)
+        html = _post(client, f"/franchise/invoices/{a}/delete").get_data(as_text=True)
+        assert "Invoice INV-0001 deleted" in html
+        listed = [i["invoiceNumber"] for i in svc.list_invoices(full_db_conn)]
+        assert listed == ["INV-0002"]
+        summary = svc.payment_summary(full_db_conn, 30)
+        assert (summary["total"], summary["unpaid"], summary["unpaidAmount"]) == (1, 1, 602)
+        days = svc.shipment_days(full_db_conn, setup_data["outlet"], *svc.parse_range(None, None))
+        assert (days["invoiceCount"], days["total"]) == (1, 602)
+        assert full_db_conn.execute("SELECT status FROM FranchiseInvoice WHERE id = ?", (a,)).fetchone()["status"] == "DELETED"
+
+    def test_the_number_of_a_deleted_invoice_is_never_reused(self, full_app, full_db_conn, setup_data):
+        a, b = self._two(full_db_conn, setup_data)
+        svc.delete_invoice(full_db_conn, b)
+        c = _make_invoice(full_db_conn, setup_data, idli="1")
+        assert svc.get_invoice(full_db_conn, c)["invoiceNumber"] == "INV-0003"
+
+    def test_a_paid_invoice_cannot_be_deleted_until_marked_unpaid(self, full_app, full_db_conn, setup_data):
+        a, _ = self._two(full_db_conn, setup_data)
+        svc.mark_paid(full_db_conn, a)
+        html = _post(_client(full_app, full_db_conn), f"/franchise/invoices/{a}/delete").get_data(as_text=True)
+        assert "Mark it unpaid first" in html
+        assert svc.get_invoice(full_db_conn, a)["status"] == "SHIPPED"
+        svc.mark_unpaid(full_db_conn, a)
+        _post(_client(full_app, full_db_conn), f"/franchise/invoices/{a}/delete")
+        assert svc.get_invoice(full_db_conn, a)["status"] == "DELETED"
+
+    def test_restore_brings_it_back_everywhere(self, full_app, full_db_conn, setup_data):
+        a, _ = self._two(full_db_conn, setup_data)
+        client = _client(full_app, full_db_conn)
+        _post(client, f"/franchise/invoices/{a}/delete")
+        html = client.get("/franchise").get_data(as_text=True)
+        assert "Deleted invoices (1)" in html and f"/franchise/invoices/{a}/restore" in html
+        assert "Invoice INV-0001 restored" in _post(client, f"/franchise/invoices/{a}/restore").get_data(as_text=True)
+        assert [i["invoiceNumber"] for i in svc.list_invoices(full_db_conn)] == ["INV-0002", "INV-0001"]
+        assert svc.payment_summary(full_db_conn, 30)["total"] == 2
+        assert "Deleted invoices" not in client.get("/franchise").get_data(as_text=True)
+
+    def test_a_deleted_invoice_page_offers_restore_and_blocks_changes(self, full_app, full_db_conn, setup_data):
+        a, _ = self._two(full_db_conn, setup_data)
+        svc.delete_invoice(full_db_conn, a)
+        client = _client(full_app, full_db_conn)
+        html = client.get(f"/franchise/invoices/{a}").get_data(as_text=True)
+        assert "This invoice was deleted" in html and "Restore invoice" in html
+        assert "Edit invoice" not in html and "Mark as paid" not in html and "wa.me" not in html and "Delete invoice" not in html
+        assert "was deleted" in _post(client, f"/franchise/invoices/{a}/edit", gst="0").get_data(as_text=True)
+        assert "Restore it first" in _post(client, f"/franchise/invoices/{a}/paid", paidOn="2026-12-10").get_data(as_text=True)
+        assert svc.get_invoice(full_db_conn, a)["paymentStatus"] == "UNPAID"
+
+    def test_the_invoice_page_has_a_delete_button_with_a_confirmation(self, full_app, full_db_conn, setup_data):
+        a, _ = self._two(full_db_conn, setup_data)
+        html = _client(full_app, full_db_conn).get(f"/franchise/invoices/{a}").get_data(as_text=True)
+        assert "Delete invoice" in html and "confirm('Delete invoice INV-0001?" in html
+
+    def test_manager_can_edit_but_not_delete_or_restore(self, full_app, full_db_conn, branch_id, setup_data):
+        a, _ = self._two(full_db_conn, setup_data)
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        assert "Delete invoice" not in manager.get(f"/franchise/invoices/{a}").get_data(as_text=True)
+        assert "Edit invoice" in manager.get(f"/franchise/invoices/{a}").get_data(as_text=True)
+        resp = manager.post(f"/franchise/invoices/{a}/delete", data={"_csrf_token": csrf_token(manager)})
+        assert resp.status_code == 302 and svc.get_invoice(full_db_conn, a)["status"] == "SHIPPED"
+        svc.delete_invoice(full_db_conn, a)
+        manager.post(f"/franchise/invoices/{a}/restore", data={"_csrf_token": csrf_token(manager)})
+        assert svc.get_invoice(full_db_conn, a)["status"] == "DELETED"
+        assert "Deleted invoices" not in manager.get("/franchise").get_data(as_text=True)
+
+    def test_unknown_invoice_and_restoring_one_that_is_not_deleted(self, full_app, full_db_conn, setup_data):
+        a, _ = self._two(full_db_conn, setup_data)
+        client = _client(full_app, full_db_conn)
+        assert client.post("/franchise/invoices/nope/delete", data={"_csrf_token": csrf_token(client)}).status_code == 404
+        assert client.post("/franchise/invoices/nope/restore", data={"_csrf_token": csrf_token(client)}).status_code == 404
+        assert "is not deleted" in _post(client, f"/franchise/invoices/{a}/restore").get_data(as_text=True)
+
+    def test_a_franchisee_no_longer_sees_a_deleted_shipment(self, full_app, full_db_conn, setup_data):
+        a, b = self._two(full_db_conn, setup_data)
+        svc.delete_invoice(full_db_conn, a)
+        from app.services import admin as admin_service
+        name = f"fr_{uuid.uuid4().hex[:6]}"
+        admin_service.create_user(full_db_conn, "Owner", name, "franchise-pass-1", "FRANCHISEE", None, None, setup_data["outlet"])
+        client = full_app.test_client()
+        login(client, name, "franchise-pass-1")
+        page = client.get("/annanagarchennai").get_data(as_text=True)
+        assert "INV-0002" in page and "INV-0001" not in page
+        assert client.get(f"/annanagarchennai/invoices/{a}").status_code == 404
+        assert client.get(f"/annanagarchennai/invoices/{b}").status_code == 200

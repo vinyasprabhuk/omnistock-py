@@ -37,6 +37,7 @@ from app.db import new_id
 GST_RATES = (0, 5, 18)
 GST_LABELS = {0: "No GST", 5: "5%", 18: "18%"}
 STATUS_SHIPPED = "SHIPPED"
+STATUS_DELETED = "DELETED"
 UNPAID = "UNPAID"
 PAID = "PAID"
 SUMMARY_DAYS = (7, 15, 30, 60, 90)
@@ -138,6 +139,8 @@ _ADDED_COLUMNS = (
     ("FranchiseInvoice", "supplierGstNumber", "TEXT NOT NULL DEFAULT ''"),
     ("FranchiseInvoice", "paymentStatus", "TEXT NOT NULL DEFAULT 'UNPAID'"),
     ("FranchiseInvoice", "paidOn", "TEXT"),
+    ("FranchiseInvoice", "deletedAt", "TEXT"),
+    ("FranchiseInvoice", "deletedById", "TEXT"),
 )
 
 
@@ -697,7 +700,7 @@ def list_invoices(conn, limit: int = 50, days: int | None = None, payment: str |
     """Newest first. days limits to invoices dated within that many days; payment is
     'UNPAID' or 'PAID' to filter by payment status."""
     ensure_schema(conn)
-    where, params = [], []
+    where, params = ["i.status != 'DELETED'"], []
     start = _window_start(days)
     if start:
         where.append("i.invoiceDate >= ?")
@@ -706,7 +709,7 @@ def list_invoices(conn, limit: int = 50, days: int | None = None, payment: str |
         where.append("i.paymentStatus = ?")
         params.append(payment)
     sql = ("SELECT i.*, (SELECT COUNT(*) FROM FranchiseInvoiceLine l WHERE l.invoiceId = i.id) AS lineCount "
-           "FROM FranchiseInvoice i" + (" WHERE " + " AND ".join(where) if where else "") +
+           "FROM FranchiseInvoice i WHERE " + " AND ".join(where) +
            " ORDER BY i.invoiceDate DESC, i.invoiceNumber DESC LIMIT ?")
     return [_with_age(dict(r)) for r in conn.execute(sql, (*params, limit))]
 
@@ -717,7 +720,8 @@ def payment_summary(conn, days: int | None = DEFAULT_SUMMARY_DAYS) -> dict:
     ensure_schema(conn)
     start = _window_start(days)
     rows = conn.execute(
-        "SELECT paymentStatus, total, invoiceDate FROM FranchiseInvoice" + (" WHERE invoiceDate >= ?" if start else ""),
+        "SELECT paymentStatus, total, invoiceDate FROM FranchiseInvoice WHERE status != 'DELETED'"
+        + (" AND invoiceDate >= ?" if start else ""),
         (start,) if start else (),
     ).fetchall()
     unpaid = [r for r in rows if r["paymentStatus"] == UNPAID]
@@ -728,11 +732,54 @@ def payment_summary(conn, days: int | None = DEFAULT_SUMMARY_DAYS) -> dict:
     }
 
 
+def _refuse_if_deleted(invoice: dict) -> None:
+    if invoice["status"] == STATUS_DELETED:
+        raise ValueError(f"Invoice {invoice['invoiceNumber']} was deleted. Restore it first.")
+
+
+def delete_invoice(conn, invoice_id, user_id: str | None = None) -> dict:
+    """Takes an invoice out of every list, total and dashboard. The record is kept (and
+    its number stays used, so numbers are never reused) and can be restored. A paid
+    invoice must be marked unpaid first."""
+    ensure_schema(conn)
+    invoice = get_invoice(conn, invoice_id)
+    if invoice is None:
+        raise LookupError(invoice_id)
+    _refuse_if_deleted(invoice)
+    if invoice["paymentStatus"] == PAID:
+        raise ValueError("This invoice is marked paid. Mark it unpaid first if it really has to be deleted.")
+    conn.execute("UPDATE FranchiseInvoice SET status = ?, deletedAt = ?, deletedById = ?, updatedAt = ? WHERE id = ?",
+                 (STATUS_DELETED, now_db(), user_id, now_db(), invoice_id))
+    conn.commit()
+    return invoice
+
+
+def restore_invoice(conn, invoice_id) -> dict:
+    ensure_schema(conn)
+    invoice = get_invoice(conn, invoice_id)
+    if invoice is None:
+        raise LookupError(invoice_id)
+    if invoice["status"] != STATUS_DELETED:
+        raise ValueError(f"Invoice {invoice['invoiceNumber']} is not deleted.")
+    conn.execute("UPDATE FranchiseInvoice SET status = ?, deletedAt = NULL, deletedById = NULL, updatedAt = ? WHERE id = ?",
+                 (STATUS_SHIPPED, now_db(), invoice_id))
+    conn.commit()
+    return invoice
+
+
+def list_deleted_invoices(conn, limit: int = 50) -> list[dict]:
+    ensure_schema(conn)
+    return [_with_age(dict(r)) for r in conn.execute(
+        "SELECT i.*, (SELECT COUNT(*) FROM FranchiseInvoiceLine l WHERE l.invoiceId = i.id) AS lineCount "
+        "FROM FranchiseInvoice i WHERE i.status = 'DELETED' ORDER BY i.deletedAt DESC LIMIT ?", (limit,))]
+
+
 def mark_paid(conn, invoice_id, paid_on: str | None = None) -> dict:
     ensure_schema(conn)
     invoice = get_invoice(conn, invoice_id)
     if invoice is None:
         raise LookupError(invoice_id)
+    _refuse_if_deleted(invoice)
     conn.execute("UPDATE FranchiseInvoice SET paymentStatus = ?, paidOn = ?, updatedAt = ? WHERE id = ?",
                  (PAID, _date(paid_on), now_db(), invoice_id))
     conn.commit()
@@ -744,23 +791,28 @@ def mark_unpaid(conn, invoice_id) -> dict:
     invoice = get_invoice(conn, invoice_id)
     if invoice is None:
         raise LookupError(invoice_id)
+    _refuse_if_deleted(invoice)
     conn.execute("UPDATE FranchiseInvoice SET paymentStatus = ?, paidOn = NULL, updatedAt = ? WHERE id = ?",
                  (UNPAID, now_db(), invoice_id))
     conn.commit()
     return invoice
 
 
-def update_invoice(conn, invoice_id, gst, removed_line_ids: set[str], added_kgs: dict[str, str]) -> None:
+def update_invoice(conn, invoice_id, gst, removed_line_ids: set[str], added_kgs: dict[str, str],
+                   invoice_date: str | None = None) -> None:
     """Takes items off (removed_line_ids), adds dishes from the outlet's list at
-    today's cost (added_kgs: {dishId: kg-text}) and sets GST. Lines already on the
-    invoice keep their kg and rate. Applies nothing unless the whole edit is valid
-    and leaves at least one item; a paid invoice must be marked unpaid first."""
+    today's cost (added_kgs: {dishId: kg-text}), sets GST and, if given, the invoice
+    date (blank keeps the current one). Lines already on the invoice keep their kg and
+    rate. Applies nothing unless the whole edit is valid and leaves at least one item;
+    a paid invoice must be marked unpaid first."""
     invoice = get_invoice(conn, invoice_id)
     if invoice is None:
         raise LookupError(invoice_id)
+    _refuse_if_deleted(invoice)
     if invoice["paymentStatus"] == PAID:
         raise ValueError("This invoice is marked paid. Mark it unpaid first if it needs changing.")
     gst_rate = parse_gst(gst)
+    date_key = _date(invoice_date) if (invoice_date or "").strip() else invoice["invoiceDate"]
 
     kept = [line for line in invoice["lines"] if line["id"] not in removed_line_ids]
     added = _read_quantities(added_kgs)
@@ -790,8 +842,9 @@ def update_invoice(conn, invoice_id, gst, removed_line_ids: set[str], added_kgs:
             (new_id(), invoice_id, dish_id, name, kg, rate, amount, order),
         )
     conn.execute(
-        "UPDATE FranchiseInvoice SET gstRate = ?, subtotal = ?, gstAmount = ?, total = ?, updatedAt = ? WHERE id = ?",
-        (gst_rate, subtotal, gst_amount, total, now_db(), invoice_id),
+        "UPDATE FranchiseInvoice SET invoiceDate = ?, gstRate = ?, subtotal = ?, gstAmount = ?, total = ?, updatedAt = ? "
+        "WHERE id = ?",
+        (date_key, gst_rate, subtotal, gst_amount, total, now_db(), invoice_id),
     )
     conn.commit()
 
@@ -850,7 +903,7 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str) 
     franchise_id limits it to one outlet; None means every outlet. Spend is the
     invoice total, GST included."""
     ensure_schema(conn)
-    where, params = ["invoiceDate >= ?", "invoiceDate <= ?"], [date_from, date_to]
+    where, params = ["invoiceDate >= ?", "invoiceDate <= ?", "status != 'DELETED'"], [date_from, date_to]
     if franchise_id:
         where.append("franchiseId = ?")
         params.append(franchise_id)

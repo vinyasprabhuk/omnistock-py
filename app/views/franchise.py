@@ -45,6 +45,7 @@ def index():
         summary=svc.payment_summary(conn, days), summary_days=svc.SUMMARY_DAYS,
         gst_rates=svc.GST_RATES, gst_labels=svc.GST_LABELS, today=today_key(),
         kitchen_whatsapp=svc.get_kitchen_whatsapp(conn),
+        deleted_invoices=svc.list_deleted_invoices(conn) if g.user["role"] == "ADMIN" else [],
     )
 
 
@@ -84,10 +85,13 @@ def edit(invoice_id: str):
     inv = svc.get_invoice(conn, invoice_id)
     if inv is None:
         abort(404)
+    if inv["status"] == svc.STATUS_DELETED:
+        flash(f"Invoice {inv['invoiceNumber']} was deleted. Restore it first.", "error")
+        return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
     if request.method == "POST":
         try:
             svc.update_invoice(conn, invoice_id, request.form.get("gst", "0"), set(_prefixed("remove_")),
-                               _prefixed("add_"))
+                               _prefixed("add_"), request.form.get("invoiceDate"))
         except ValueError as e:
             flash(str(e), "error")
             return redirect(url_for("franchise.edit", invoice_id=invoice_id))
@@ -113,6 +117,35 @@ def paid(invoice_id: str):
         flash(str(e), "error")
         return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
     flash(f"Invoice {inv['invoiceNumber']} marked paid.", "success")
+    return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
+
+
+@bp.route("/invoices/<invoice_id>/delete", methods=["POST"])
+@require_role("ADMIN")
+def delete(invoice_id: str):
+    try:
+        inv = svc.delete_invoice(g.conn, invoice_id, g.user["id"])
+    except LookupError:
+        abort(404)
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
+    flash(f"Invoice {inv['invoiceNumber']} deleted. It is out of every list and total; Admin can restore it from the "
+          f"Franchise Transfer page.", "success")
+    return redirect(url_for("franchise.index"))
+
+
+@bp.route("/invoices/<invoice_id>/restore", methods=["POST"])
+@require_role("ADMIN")
+def restore(invoice_id: str):
+    try:
+        inv = svc.restore_invoice(g.conn, invoice_id)
+    except LookupError:
+        abort(404)
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("franchise.index"))
+    flash(f"Invoice {inv['invoiceNumber']} restored.", "success")
     return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
 
 

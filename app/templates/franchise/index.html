@@ -160,5 +160,36 @@
   </div>
   {% else %}<p class="text-muted" style="margin-top:12px;">No invoices to show.</p>{% endif %}
 </div>
+
+{% if deleted_invoices %}
+<div class="card">
+  <details>
+    <summary style="cursor:pointer;font-weight:700;">Deleted invoices ({{ deleted_invoices | length }})</summary>
+    <p class="text-muted" style="font-size:0.85rem;">Not counted in any list, total or dashboard. Restore one if it was deleted by mistake.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Invoice</th><th>Date</th><th>Outlet</th><th class="num">Total</th><th>Deleted</th><th></th></tr></thead>
+        <tbody>
+          {% for i in deleted_invoices %}
+          <tr>
+            <td><a href="{{ url_for('franchise.invoice', invoice_id=i.id) }}">{{ i.invoiceNumber }}</a></td>
+            <td>{{ i.invoiceDate }}</td>
+            <td>{{ i.franchiseName }}</td>
+            <td class="num">{{ i.total | money_grouped }}</td>
+            <td>{{ i.deletedAt[:10] if i.deletedAt else '' }}</td>
+            <td>
+              <form method="post" action="{{ url_for('franchise.restore', invoice_id=i.id) }}" style="margin:0;">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-sm">Restore</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+</div>
+{% endif %}
 {% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='js/franchise-transfer.js') }}"></script>{% endblock %}
