@@ -112,15 +112,24 @@ def delete_department(conn: sqlite3.Connection, department_id: str) -> None:
 
 
 def create_user(conn: sqlite3.Connection, name: str, email: str, password: str,
-                 role: str, branch_id: str | None, department_id: str | None = None) -> None:
+                 role: str, branch_id: str | None, department_id: str | None = None,
+                 franchise_id: str | None = None) -> None:
+    """A FRANCHISEE login belongs to one franchise outlet (franchise_id) rather than
+    a branch; raises ValueError, fit to show, if it has none."""
+    from app.services import franchise as franchise_service
+    if role == "FRANCHISEE" and franchise_service.get_outlet(conn, franchise_id or "") is None:
+        raise ValueError("Choose the franchise outlet this login belongs to.")
     password_hash = hash_password(password)
+    user_id = new_id()
     conn.execute(
         "INSERT INTO User (id, name, email, passwordHash, role, branchId, departmentId, active, createdAt, updatedAt) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-        (new_id(), name.strip(), email.strip().lower(), password_hash, role,
-         None if role == "ADMIN" else branch_id,
+        (user_id, name.strip(), email.strip().lower(), password_hash, role,
+         None if role in ("ADMIN", "FRANCHISEE") else branch_id,
          department_id if role == "DEPARTMENT_LEAD" else None, now_db(), now_db()),
     )
+    if role == "FRANCHISEE":
+        franchise_service.link_user_to_outlet(conn, user_id, franchise_id)
     conn.commit()
 
 

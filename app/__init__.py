@@ -47,6 +47,7 @@ def create_app(config_object: str = "config.Config") -> Flask:
     from app.views.webhooks import bp as webhooks_bp
     from app.views.opening_stock import bp as opening_stock_bp
     from app.views.franchise import admin_bp as franchise_admin_bp, bp as franchise_bp
+    from app.views.shipments import bp as shipments_bp
 
     app.register_blueprint(login_bp)
     app.register_blueprint(files_bp)
@@ -67,6 +68,7 @@ def create_app(config_object: str = "config.Config") -> Flask:
     app.register_blueprint(opening_stock_bp)
     app.register_blueprint(franchise_bp)
     app.register_blueprint(franchise_admin_bp)
+    app.register_blueprint(shipments_bp)
 
     from app.services.color import is_light_color
     from app.formatting import fmt, money, money_grouped, pct
@@ -95,6 +97,9 @@ def create_app(config_object: str = "config.Config") -> Flask:
                     "id": row["id"], "name": row["name"], "email": row["email"],
                     "role": row["role"], "branchId": row["branchId"], "departmentId": row["departmentId"],
                 }
+                if row["role"] == "FRANCHISEE":
+                    from app.services.franchise import user_outlet_id
+                    g.user["franchiseId"] = user_outlet_id(g.conn, row["id"])
             else:
                 # Account deactivated/deleted since login -- drop the stale session.
                 session.clear()
@@ -115,7 +120,7 @@ def create_app(config_object: str = "config.Config") -> Flask:
         if not can_access_route(path, role):
             return redirect(default_route_for_role(role))
 
-        if request.method != "GET" and not can_write(role):
+        if request.method != "GET" and not can_write(role) and path != "/logout":
             from flask import jsonify
             return jsonify({"error": "Read-only access"}), 403
 
@@ -169,7 +174,8 @@ def create_app(config_object: str = "config.Config") -> Flask:
         # comparisons (see tests/conftest.py) -- production always has the
         # migration applied.
         pending_count = approved_count = 0
-        if getattr(g, "conn", None):
+        user = getattr(g, "user", None)
+        if getattr(g, "conn", None) and not (user and user["role"] == "FRANCHISEE"):
             try:
                 pending_count = len(get_pending_requirements(g.conn, g.user))
                 approved_count = len(get_approved_requirements(g.conn, g.user))
@@ -196,6 +202,7 @@ _ALL_NAV_LINKS = [
     {"href": "/intent", "label": "Intent", "roles": ["ADMIN"]},
     {"href": "/recipe", "label": "Recipe", "roles": ["ADMIN"]},
     {"href": "/franchise", "label": "Franchise Transfer", "roles": ["ADMIN", "MANAGER"]},
+    {"href": "/shipments", "label": "Shipments", "roles": ["ADMIN", "MANAGER", "FRANCHISEE"]},
     {"href": "/requirements", "label": "Requirements", "roles": ["ADMIN", "MANAGER", "VIEWER"]},
     {"href": "/tracker", "label": "Daily Tracker", "roles": ["ADMIN", "STORE", "VIEWER"]},
     {"href": "/issue", "label": "Stock Issue", "roles": ["ADMIN", "MANAGER", "STORE"]},
@@ -215,6 +222,7 @@ _DESKTOP_SLOTS = [
     ("link", "/inventory"),
     ("link", "/tracker"),
     ("link", "/franchise"),
+    ("link", "/shipments"),
     ("group", "Operations", ["/purchases", "/issue", "/wastage", "/opening-stock"]),
     ("group", "Planning", ["/intent", "/recipe", "/kitchen", "/requirements"]),
     ("link", "/admin"),

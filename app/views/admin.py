@@ -10,6 +10,7 @@ from flask import Blueprint, flash, g, redirect, render_template, request, url_f
 
 from app.security import require_role
 from app.services import admin as admin_service
+from app.services import franchise as franchise_service
 from app.services.audit_log import distinct_users, query_events
 from app.services import branding as branding_service
 from app.services.excel_upload import commit_opening_stock_excel, preview_opening_stock_excel
@@ -19,7 +20,7 @@ from app.services.meal_periods import MEAL_LABELS, MEAL_PERIODS
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
-ROLES = ["ADMIN", "MANAGER", "STORE", "KITCHEN", "DEPARTMENT_LEAD", "VIEWER"]
+ROLES = ["ADMIN", "MANAGER", "STORE", "KITCHEN", "DEPARTMENT_LEAD", "VIEWER", "FRANCHISEE"]
 
 THEME_COLOR_SWATCH = {
     "navy": "#0b1f44", "neutral": "#71717a", "blue": "#2563eb", "green": "#16a34a",
@@ -252,26 +253,32 @@ def wastage_menu_delete(item_id: str):
 @require_role("ADMIN")
 def users():
     conn = g.conn
+    franchise_service.ensure_schema(conn)
     user_rows = conn.execute(
-        "SELECT u.*, b.name AS branchName, d.name AS departmentName FROM User u "
+        "SELECT u.*, b.name AS branchName, d.name AS departmentName, f.name AS franchiseName FROM User u "
         "LEFT JOIN Branch b ON b.id = u.branchId LEFT JOIN Department d ON d.id = u.departmentId "
+        "LEFT JOIN FranchiseUser fu ON fu.userId = u.id LEFT JOIN Franchise f ON f.id = fu.franchiseId "
         "WHERE u.active = 1 ORDER BY u.name ASC"
     ).fetchall()
     branch_rows = [dict(r) for r in conn.execute("SELECT id, name FROM Branch WHERE active = 1 ORDER BY name ASC")]
     dept_rows = [dict(r) for r in conn.execute("SELECT id, name FROM Department WHERE active = 1 ORDER BY name ASC")]
     return render_template("admin/users.html", users=[dict(r) for r in user_rows], branches=branch_rows,
-                            departments=dept_rows, roles=ROLES)
+                            departments=dept_rows, roles=ROLES, outlets=franchise_service.list_outlets(conn))
 
 
 @bp.route("/users/create", methods=["POST"])
 @require_role("ADMIN")
 def users_create():
     role = request.form.get("role", "STORE")
-    admin_service.create_user(
-        g.conn, request.form.get("name", ""), request.form.get("email", ""),
-        request.form.get("password", ""), role, request.form.get("branchId") or None,
-        request.form.get("departmentId") or None,
-    )
+    try:
+        admin_service.create_user(
+            g.conn, request.form.get("name", ""), request.form.get("email", ""),
+            request.form.get("password", ""), role, request.form.get("branchId") or None,
+            request.form.get("departmentId") or None, request.form.get("franchiseId") or None,
+        )
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("admin.users"))
     flash("User created.", "success")
     return redirect(url_for("admin.users"))
 
@@ -310,7 +317,7 @@ def status():
 
 # --- Audit Log ---
 
-AUDIT_ROLES = ["ADMIN", "MANAGER", "STORE", "KITCHEN", "DEPARTMENT_LEAD", "VIEWER"]
+AUDIT_ROLES = ["ADMIN", "MANAGER", "STORE", "KITCHEN", "DEPARTMENT_LEAD", "VIEWER", "FRANCHISEE"]
 
 
 @bp.route("/audit-log")

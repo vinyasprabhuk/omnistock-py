@@ -12,6 +12,9 @@ invoice with status SHIPPED and payment UNPAID, which is marked paid once the
 money is received. Afterwards an invoice can only have items removed or added
 (at today's cost) -- the rate of a line already on it never changes.
 
+A franchisee login (role FRANCHISEE) is tied to one outlet and sees only that
+outlet's shipments on the Shipments dashboard.
+
 An invoice snapshots the outlet's details, both GST numbers and each line's
 dish name and rate when it is made, so later edits to the setup never rewrite
 a bill that has already gone out.
@@ -75,6 +78,11 @@ CREATE TABLE IF NOT EXISTS FranchiseShipment (
 CREATE TABLE IF NOT EXISTS FranchiseSetting (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS FranchiseUser (
+    userId TEXT PRIMARY KEY REFERENCES User(id) ON DELETE CASCADE,
+    franchiseId TEXT NOT NULL REFERENCES Franchise(id)
 );
 
 CREATE TABLE IF NOT EXISTS FranchiseInvoice (
@@ -643,3 +651,93 @@ def update_invoice(conn, invoice_id, gst, removed_line_ids: set[str], added_kgs:
         (gst_rate, subtotal, gst_amount, total, now_db(), invoice_id),
     )
     conn.commit()
+
+
+# --- Franchisee logins ---
+
+def link_user_to_outlet(conn, user_id: str, franchise_id: str) -> None:
+    ensure_schema(conn)
+    conn.execute(
+        "INSERT INTO FranchiseUser (userId, franchiseId) VALUES (?, ?) "
+        "ON CONFLICT(userId) DO UPDATE SET franchiseId = excluded.franchiseId", (user_id, franchise_id))
+    conn.commit()
+
+
+def user_outlet_id(conn, user_id: str) -> str | None:
+    ensure_schema(conn)
+    row = conn.execute("SELECT franchiseId FROM FranchiseUser WHERE userId = ?", (user_id,)).fetchone()
+    return row["franchiseId"] if row else None
+
+
+# --- Shipments dashboard ---
+
+MAX_RANGE_DAYS = 366
+
+
+def parse_range(date_from: str | None, date_to: str | None, default_days: int = 7) -> tuple[str, str]:
+    """(from, to) as 'YYYY-MM-DD'. Blank or invalid dates fall back to the last
+    `default_days` days ending today; a reversed pair is put the right way round and
+    a range longer than a year is cut to its most recent year."""
+    today = today_key()
+
+    def valid(raw):
+        try:
+            return _date(raw) if (raw or "").strip() else None
+        except ValueError:
+            return None
+
+    end = valid(date_to) or today
+    start = valid(date_from) or shift_date_key(end, -(default_days - 1))
+    if start > end:
+        start, end = end, start
+    if (parse_date_key(end) - parse_date_key(start)).days >= MAX_RANGE_DAYS:
+        start = shift_date_key(end, -(MAX_RANGE_DAYS - 1))
+    return start, end
+
+
+def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str) -> dict:
+    """What was sent, day by day, between two dates (inclusive): for each day its
+    shipments (invoices) with their items, rate and amount, and what the day cost.
+    franchise_id limits it to one outlet; None means every outlet. Spend is the
+    invoice total, GST included."""
+    ensure_schema(conn)
+    where, params = ["invoiceDate >= ?", "invoiceDate <= ?"], [date_from, date_to]
+    if franchise_id:
+        where.append("franchiseId = ?")
+        params.append(franchise_id)
+    invoices = [_with_age(dict(r)) for r in conn.execute(
+        "SELECT * FROM FranchiseInvoice WHERE " + " AND ".join(where) +
+        " ORDER BY invoiceDate DESC, createdAt, invoiceNumber", params)]
+    lines: dict[str, list[dict]] = {}
+    if invoices:
+        marks = ",".join("?" * len(invoices))
+        for row in conn.execute(
+                f"SELECT * FROM FranchiseInvoiceLine WHERE invoiceId IN ({marks}) ORDER BY sortOrder, dishName COLLATE NOCASE",
+                [i["id"] for i in invoices]):
+            lines.setdefault(row["invoiceId"], []).append(dict(row))
+
+    days: dict[str, dict] = {}
+    for inv in invoices:
+        inv["lines"] = lines.get(inv["id"], [])
+        inv["kg"] = round(sum(l["qtyKg"] for l in inv["lines"]), 3)
+        day = days.setdefault(inv["invoiceDate"], {"date": inv["invoiceDate"], "invoices": [], "kg": 0.0,
+                                                    "subtotal": 0.0, "gstAmount": 0.0, "total": 0.0})
+        day["invoices"].append(inv)
+        day["kg"] += inv["kg"]
+        day["subtotal"] += inv["subtotal"]
+        day["gstAmount"] += inv["gstAmount"]
+        day["total"] += inv["total"]
+    for day in days.values():
+        for key in ("kg", "subtotal", "gstAmount", "total"):
+            day[key] = _money(day[key]) if key != "kg" else round(day[key], 3)
+
+    unpaid = [i for i in invoices if i["paymentStatus"] == UNPAID]
+    return {
+        "from": date_from, "to": date_to, "days": list(days.values()),
+        "invoiceCount": len(invoices), "dayCount": len(days),
+        "kg": round(sum(i["kg"] for i in invoices), 3),
+        "subtotal": _money(sum(i["subtotal"] for i in invoices)),
+        "gstAmount": _money(sum(i["gstAmount"] for i in invoices)),
+        "total": _money(sum(i["total"] for i in invoices)),
+        "unpaidCount": len(unpaid), "unpaidAmount": _money(sum(i["total"] for i in unpaid)),
+    }
