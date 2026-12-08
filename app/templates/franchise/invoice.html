@@ -3,7 +3,7 @@
 {% block content %}
 <div class="flex-row no-print" style="margin-bottom:12px;">
   {% if read_only %}
-  <a href="{{ url_for('shipments.index') }}" class="btn btn-sm">&larr; Shipments</a>
+  <a href="{{ back_url }}" class="btn btn-sm">&larr; Shipments</a>
   {% if current_user.role in ('ADMIN', 'MANAGER') %}<a href="{{ url_for('franchise.invoice', invoice_id=invoice.id) }}" class="btn btn-sm">Open to edit or mark paid</a>{% endif %}
   {% else %}
   <a href="{{ url_for('franchise.index') }}" class="btn btn-sm">&larr; Franchise Transfer</a>

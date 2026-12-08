@@ -183,7 +183,7 @@ def outlet_create():
     try:
         outlet_id = svc.create_outlet(g.conn, f.get("name"), f.get("location"), f.get("ownerName"),
                                       f.get("companyName"), f.get("phone"), f.get("gstNumber"),
-                                      f.get("copyDishesFrom") or None)
+                                      f.get("copyDishesFrom") or None, f.get("slug", ""))
     except ValueError as e:
         return _failed(e)
     return _done("Franchise outlet added. Set its dishes and food cost below.", outlet_id)
@@ -195,7 +195,7 @@ def outlet_update(outlet_id: str):
     f = request.form
     try:
         svc.update_outlet(g.conn, outlet_id, f.get("name"), f.get("location"), f.get("ownerName"),
-                          f.get("companyName"), f.get("phone"), f.get("gstNumber"))
+                          f.get("companyName"), f.get("phone"), f.get("gstNumber"), f.get("slug"))
     except (ValueError, LookupError) as e:
         return _failed(e, outlet_id)
     return _done("Franchise outlet saved.", outlet_id)

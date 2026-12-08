@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS Franchise (
     companyName TEXT NOT NULL DEFAULT '',
     phone TEXT NOT NULL DEFAULT '',
     gstNumber TEXT NOT NULL DEFAULT '',
+    slug TEXT,
     active INTEGER NOT NULL DEFAULT 1,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
@@ -131,6 +132,7 @@ CREATE INDEX IF NOT EXISTS FranchiseInvoiceLine_invoice_idx ON FranchiseInvoiceL
 # this file get them added in place.
 _ADDED_COLUMNS = (
     ("Franchise", "gstNumber", "TEXT NOT NULL DEFAULT ''"),
+    ("Franchise", "slug", "TEXT"),
     ("FranchiseDish", "franchiseId", "TEXT REFERENCES Franchise(id)"),
     ("FranchiseInvoice", "franchiseGstNumber", "TEXT NOT NULL DEFAULT ''"),
     ("FranchiseInvoice", "supplierGstNumber", "TEXT NOT NULL DEFAULT ''"),
@@ -145,6 +147,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         if column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
     conn.execute("CREATE INDEX IF NOT EXISTS FranchiseDish_franchise_idx ON FranchiseDish(franchiseId)")
+    _backfill_slugs(conn)
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS Franchise_slug_idx ON Franchise(slug) WHERE slug IS NOT NULL AND slug != ''")
     _spread_shared_dishes(conn)
     conn.commit()
 
@@ -304,6 +308,75 @@ def whatsapp_url(text: str, number: str | None = None) -> str:
     return f"https://wa.me/{number or ''}?text={quote(text, safe='')}"
 
 
+# --- Dashboard addresses ---
+# Every outlet's dashboard lives at its own address on the site, like
+# inventory.mokshamveg.com/tiffinmokshaannanagar: the outlet's name and location with
+# only lowercase letters and digits kept. New outlets get one automatically; Admin can
+# change it. It must not collide with a page the app already has.
+
+MIN_SLUG, MAX_SLUG = 3, 60
+
+# The first path segment of every page the app serves, so an outlet can never take over
+# one of them. (A test walks the app's real routes and fails if one is missing here.)
+RESERVED_SLUGS = frozenset({
+    "login", "logout", "api", "branding", "static", "webhooks", "manifest", "manifestjson", "sw", "swjs", "wellknown",
+    "admin", "dashboard", "tracker", "wastage", "kitchen", "intent", "recipe", "requirements", "inventory",
+    "opening", "openingstock", "purchases", "issue", "reports", "export", "franchise", "shipments", "production",
+    "favicon", "robots", "files", "uploads",
+})
+
+
+def slugify(text: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def make_slug(name: str | None, location: str | None) -> str:
+    """What a new outlet's address is by default: its name and location run together."""
+    return slugify(f"{name or ''} {location or ''}")
+
+
+def is_reserved_slug(slug: str) -> bool:
+    return slug in RESERVED_SLUGS
+
+
+def _slug_owner(conn, slug: str, exclude_id: str | None = None):
+    return conn.execute("SELECT id, name, active FROM Franchise WHERE slug = ? AND id != ?",
+                        (slug, exclude_id or "")).fetchone()
+
+
+def _free_slug(conn, base: str, exclude_id: str | None = None) -> str:
+    """The first of base, base2, base3 ... that is long enough, not reserved and unused."""
+    base = base or "outlet"
+    if len(base) < MIN_SLUG:
+        base += "outlet"
+    base = base[:MAX_SLUG - 3]
+    candidate, n = base, 1
+    while is_reserved_slug(candidate) or _slug_owner(conn, candidate, exclude_id):
+        n += 1
+        candidate = f"{base}{n}"
+    return candidate
+
+
+def _explicit_slug(conn, raw: str, exclude_id: str | None = None) -> str:
+    """An address typed in by Admin: tidied up (spaces and dashes dropped) and checked."""
+    slug = slugify(raw)
+    if not MIN_SLUG <= len(slug) <= MAX_SLUG:
+        raise ValueError(f"The dashboard address needs {MIN_SLUG} to {MAX_SLUG} letters or numbers.")
+    if is_reserved_slug(slug):
+        raise ValueError(f"\"{slug}\" is used by the app itself. Choose another dashboard address.")
+    owner = _slug_owner(conn, slug, exclude_id)
+    if owner:
+        raise ValueError(f"The address \"{slug}\" already belongs to {owner['name']}. Choose another.")
+    return slug
+
+
+def _backfill_slugs(conn: sqlite3.Connection) -> None:
+    """Outlets made before addresses existed get theirs from name and location."""
+    for row in conn.execute("SELECT id, name, location FROM Franchise WHERE slug IS NULL OR slug = '' ORDER BY createdAt").fetchall():
+        conn.execute("UPDATE Franchise SET slug = ? WHERE id = ?",
+                     (_free_slug(conn, make_slug(row["name"], row["location"]), row["id"]), row["id"]))
+
+
 # --- Outlets ---
 
 def list_outlets(conn: sqlite3.Connection) -> list[dict]:
@@ -314,6 +387,12 @@ def list_outlets(conn: sqlite3.Connection) -> list[dict]:
 def get_outlet(conn: sqlite3.Connection, outlet_id: str) -> dict | None:
     ensure_schema(conn)
     row = conn.execute("SELECT * FROM Franchise WHERE id = ? AND active = 1", (outlet_id or "",)).fetchone()
+    return dict(row) if row else None
+
+
+def get_outlet_by_slug(conn: sqlite3.Connection, slug: str) -> dict | None:
+    ensure_schema(conn)
+    row = conn.execute("SELECT * FROM Franchise WHERE slug = ? AND active = 1", (slug or "",)).fetchone()
     return dict(row) if row else None
 
 
@@ -328,17 +407,20 @@ def _outlet_fields(name, location, owner_name, company_name, phone, gst_number) 
     }
 
 
-def create_outlet(conn, name, location, owner_name, company_name, phone, gst_number="", copy_dishes_from=None) -> str:
-    """copy_dishes_from: another outlet whose dishes and costs the new one starts with."""
+def create_outlet(conn, name, location, owner_name, company_name, phone, gst_number="", copy_dishes_from=None,
+                  slug="") -> str:
+    """copy_dishes_from: another outlet whose dishes and costs the new one starts with.
+    slug: its dashboard address; left blank it is made from the name and location."""
     ensure_schema(conn)
     f = _outlet_fields(name, location, owner_name, company_name, phone, gst_number)
+    address = _explicit_slug(conn, slug) if (slug or "").strip() else _free_slug(conn, make_slug(f["name"], f["location"]))
     if copy_dishes_from and get_outlet(conn, copy_dishes_from) is None:
         raise ValueError("The outlet to copy dishes from no longer exists.")
     outlet_id, now = new_id(), now_db()
     conn.execute(
-        "INSERT INTO Franchise (id, name, location, ownerName, companyName, phone, gstNumber, active, createdAt, updatedAt) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-        (outlet_id, f["name"], f["location"], f["ownerName"], f["companyName"], f["phone"], f["gstNumber"], now, now),
+        "INSERT INTO Franchise (id, name, location, ownerName, companyName, phone, gstNumber, slug, active, createdAt, updatedAt) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+        (outlet_id, f["name"], f["location"], f["ownerName"], f["companyName"], f["phone"], f["gstNumber"], address, now, now),
     )
     conn.commit()
     if copy_dishes_from:
@@ -346,15 +428,19 @@ def create_outlet(conn, name, location, owner_name, company_name, phone, gst_num
     return outlet_id
 
 
-def update_outlet(conn, outlet_id, name, location, owner_name, company_name, phone, gst_number="") -> None:
+def update_outlet(conn, outlet_id, name, location, owner_name, company_name, phone, gst_number="", slug=None) -> None:
+    """slug: a new dashboard address; blank or None keeps the current one (renaming an
+    outlet never moves its address, so bookmarks keep working)."""
     ensure_schema(conn)
-    if get_outlet(conn, outlet_id) is None:
+    outlet = get_outlet(conn, outlet_id)
+    if outlet is None:
         raise LookupError(outlet_id)
     f = _outlet_fields(name, location, owner_name, company_name, phone, gst_number)
+    address = _explicit_slug(conn, slug, outlet_id) if (slug or "").strip() else outlet["slug"]
     conn.execute(
         "UPDATE Franchise SET name = ?, location = ?, ownerName = ?, companyName = ?, phone = ?, gstNumber = ?, "
-        "updatedAt = ? WHERE id = ?",
-        (f["name"], f["location"], f["ownerName"], f["companyName"], f["phone"], f["gstNumber"], now_db(), outlet_id),
+        "slug = ?, updatedAt = ? WHERE id = ?",
+        (f["name"], f["location"], f["ownerName"], f["companyName"], f["phone"], f["gstNumber"], address, now_db(), outlet_id),
     )
     conn.commit()
 
@@ -726,6 +812,12 @@ def user_outlet_id(conn, user_id: str) -> str | None:
     return row["franchiseId"] if row else None
 
 
+def user_outlet(conn, user_id: str) -> dict | None:
+    """The (active) outlet a franchisee login belongs to."""
+    outlet_id = user_outlet_id(conn, user_id)
+    return get_outlet(conn, outlet_id) if outlet_id else None
+
+
 # --- Shipments dashboard ---
 
 MAX_RANGE_DAYS = 366
@@ -763,8 +855,8 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str) 
         where.append("franchiseId = ?")
         params.append(franchise_id)
     invoices = [_with_age(dict(r)) for r in conn.execute(
-        "SELECT * FROM FranchiseInvoice WHERE " + " AND ".join(where) +
-        " ORDER BY invoiceDate DESC, createdAt, invoiceNumber", params)]
+        "SELECT i.*, f.slug AS franchiseSlug FROM FranchiseInvoice i LEFT JOIN Franchise f ON f.id = i.franchiseId WHERE "
+        + " AND ".join("i." + w for w in where) + " ORDER BY i.invoiceDate DESC, i.createdAt, i.invoiceNumber", params)]
     lines: dict[str, list[dict]] = {}
     if invoices:
         marks = ",".join("?" * len(invoices))

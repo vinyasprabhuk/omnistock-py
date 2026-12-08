@@ -12,7 +12,7 @@
 <p class="text-muted">What was sent{{ ' to ' ~ outlet.name if outlet else ' to the franchise outlets' }}, day by day: the items in each shipment, their price and what it cost.</p>
 
 <div class="card">
-  <form method="get" class="flex-row" style="align-items:flex-end;">
+  <form method="get" action="{{ url_for('shipments.index') if not is_franchisee else here }}" class="flex-row" style="align-items:flex-end;">
     {% if not is_franchisee %}
     <label class="field" style="width:auto;margin:0;"><span>Franchise outlet</span>
       <select name="franchiseId" onchange="this.form.submit()" style="min-width:230px;">
@@ -28,7 +28,7 @@
   <div class="flex-row" style="margin-top:12px;">
     <span class="text-muted" style="font-size:0.8rem;">Quick pick:</span>
     {% for q in quick_ranges %}
-    <a class="btn btn-sm" href="{{ url_for('shipments.index', franchiseId=outlet.id if outlet and not is_franchisee else None, **{'from': q['from'], 'to': q['to']}) }}">{{ q.label }}</a>
+    <a class="btn btn-sm" href="{{ here }}?from={{ q['from'] }}&amp;to={{ q['to'] }}">{{ q.label }}</a>
     {% endfor %}
   </div>
 </div>
@@ -110,7 +110,7 @@
       <div>
         <strong>{{ inv.shipmentName }}</strong>
         {% if not outlet %}<span class="text-muted"> &middot; {{ inv.franchiseName }}</span>{% endif %}
-        <span class="text-muted"> &middot; <a href="{{ url_for('shipments.invoice', invoice_id=inv.id) }}">{{ inv.invoiceNumber }}</a></span>
+        <span class="text-muted"> &middot; {% if inv.franchiseSlug %}<a href="{{ url_for('shipments.outlet_invoice', slug=inv.franchiseSlug, invoice_id=inv.id) }}">{{ inv.invoiceNumber }}</a>{% else %}{{ inv.invoiceNumber }}{% endif %}</span>
       </div>
       <div>
         <span class="badge badge-success">{{ inv.status | title }}</span>

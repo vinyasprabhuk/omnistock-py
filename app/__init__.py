@@ -98,8 +98,10 @@ def create_app(config_object: str = "config.Config") -> Flask:
                     "role": row["role"], "branchId": row["branchId"], "departmentId": row["departmentId"],
                 }
                 if row["role"] == "FRANCHISEE":
-                    from app.services.franchise import user_outlet_id
-                    g.user["franchiseId"] = user_outlet_id(g.conn, row["id"])
+                    from app.services.franchise import user_outlet
+                    outlet = user_outlet(g.conn, row["id"])
+                    g.user["franchiseId"] = outlet["id"] if outlet else None
+                    g.user["franchiseSlug"] = outlet["slug"] if outlet else None
             else:
                 # Account deactivated/deleted since login -- drop the stale session.
                 session.clear()
@@ -117,7 +119,7 @@ def create_app(config_object: str = "config.Config") -> Flask:
         if path == "/":
             return redirect(default_route_for_role(role))
 
-        if not can_access_route(path, role):
+        if not can_access_route(path, role, g.user.get("franchiseSlug")):
             return redirect(default_route_for_role(role))
 
         if request.method != "GET" and not can_write(role) and path != "/logout":
@@ -232,7 +234,12 @@ _DESKTOP_SLOTS = [
 def _nav_links(user: dict | None) -> list[dict]:
     if user is None:
         return []
-    return [link for link in _ALL_NAV_LINKS if user["role"] in link["roles"]]
+    links = [dict(link) for link in _ALL_NAV_LINKS if user["role"] in link["roles"]]
+    if user["role"] == "FRANCHISEE" and user.get("franchiseSlug"):
+        for link in links:  # their dashboard lives at their outlet's own address
+            if link["href"] == "/shipments":
+                link["slot"], link["href"] = "/shipments", "/" + user["franchiseSlug"]
+    return links
 
 
 def _nav_groups(user: dict | None) -> list[dict]:
@@ -240,7 +247,7 @@ def _nav_groups(user: dict | None) -> list[dict]:
     groups, built from the same role-filtered link set as the mobile
     hamburger so the two never drift out of sync on what's visible."""
     visible = _nav_links(user)
-    by_href = {link["href"]: link for link in visible}
+    by_href = {link.get("slot", link["href"]): link for link in visible}
     slotted_hrefs = {href for slot in _DESKTOP_SLOTS for href in (slot[1:2] if slot[0] == "link" else slot[2])}
 
     structure: list[dict] = []
@@ -254,7 +261,7 @@ def _nav_groups(user: dict | None) -> list[dict]:
             items = [by_href[href] for href in hrefs if href in by_href]
             if items:
                 structure.append({"type": "group", "label": label, "items": items})
-    leftover = [link for link in visible if link["href"] not in slotted_hrefs]
+    leftover = [link for link in visible if link.get("slot", link["href"]) not in slotted_hrefs]
     if leftover:
         structure.append({"type": "group", "label": "More", "items": leftover})
     return structure
