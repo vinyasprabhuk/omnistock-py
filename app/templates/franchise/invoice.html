@@ -7,14 +7,39 @@
   <button type="button" class="btn btn-sm" onclick="window.print()">Print</button>
 </div>
 
+<div class="card invoice-sheet no-print" style="margin-bottom:12px;">
+  {% if invoice.paymentStatus == 'PAID' %}
+  <div class="flex-row" style="justify-content:space-between;">
+    <p style="margin:0;"><span class="badge badge-success">Paid</span> Payment received{% if invoice.paidOn %} on {{ invoice.paidOn }}{% endif %}.</p>
+    <form method="post" action="{{ url_for('franchise.unpaid', invoice_id=invoice.id) }}" style="margin:0;">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="btn btn-sm" onclick="return confirm('Mark this invoice as unpaid again?');">Mark unpaid</button>
+    </form>
+  </div>
+  {% else %}
+  <form method="post" action="{{ url_for('franchise.paid', invoice_id=invoice.id) }}" class="flex-row" style="justify-content:space-between;align-items:flex-end;margin:0;">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <p style="margin:0;"><span class="badge badge-danger">Unpaid</span> Waiting for payment &mdash; {{ invoice.daysUnpaid }} day{{ '' if invoice.daysUnpaid == 1 else 's' }} since the invoice date.</p>
+    <div class="flex-row" style="align-items:flex-end;">
+      <label class="field" style="width:auto;margin:0;"><span>Received on</span><input type="date" name="paidOn" value="{{ today }}" required></label>
+      <button type="submit" class="btn btn-primary">Mark as paid</button>
+    </div>
+  </form>
+  {% endif %}
+</div>
+
 <div class="card invoice-sheet">
   <div class="invoice-head">
     <div>
       <h2>Invoice {{ invoice.invoiceNumber }}</h2>
       <p class="text-muted" style="margin:0;">{{ branding.appName }}</p>
+      {% if supplier_gstin %}<p class="text-muted" style="margin:2px 0 0;">GST No: {{ supplier_gstin }}</p>{% endif %}
     </div>
     <div style="text-align:right;">
-      <p style="margin:0;"><span class="badge badge-success">{{ invoice.status | title }}</span></p>
+      <p style="margin:0;">
+        <span class="badge badge-success">{{ invoice.status | title }}</span>
+        {% if invoice.paymentStatus == 'PAID' %}<span class="badge badge-success">Paid</span>{% else %}<span class="badge badge-danger">Unpaid</span>{% endif %}
+      </p>
       <p class="text-muted" style="margin:6px 0 0;">Date: {{ invoice.invoiceDate }}</p>
       <p class="text-muted" style="margin:2px 0 0;">{{ invoice.shipmentName }}</p>
     </div>
@@ -27,6 +52,7 @@
     {% if invoice.location %}<p>{{ invoice.location }}</p>{% endif %}
     {% if invoice.ownerName %}<p>Owner: {{ invoice.ownerName }}</p>{% endif %}
     {% if invoice.phone %}<p>Phone: {{ invoice.phone }}</p>{% endif %}
+    {% if invoice.franchiseGstNumber %}<p>GST No: {{ invoice.franchiseGstNumber }}</p>{% endif %}
   </div>
 
   <div class="table-wrap">

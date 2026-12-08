@@ -2,18 +2,29 @@
 {% block title %}Franchise Setup - {{ branding.appName }}{% endblock %}
 {% block content %}
 <h1>Franchise Setup</h1>
-<p class="text-muted">Set up who you supply, what you supply and at what food cost, and the shipments of the day. The <a href="{{ url_for('franchise.index') }}">Franchise Transfer</a> tab uses all three.</p>
+<p class="text-muted">Set up who you supply, what each outlet is supplied with and at what food cost, and the shipments of the day. The <a href="{{ url_for('franchise.index') }}">Franchise Transfer</a> tab uses all of it.</p>
 
-<div class="card" style="max-width:980px;">
+<div class="card" style="max-width:700px;">
+  <h2>Your business</h2>
+  <p class="text-muted">Your GST number is printed on every new invoice.</p>
+  <form method="post" action="{{ url_for('franchise_admin.business_save') }}" class="flex-row" style="align-items:flex-end;">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label class="field" style="width:auto;margin:0;"><span>Your GST number</span><input type="text" name="gstNumber" value="{{ supplier_gstin }}" placeholder="33ABCDE1234F1Z5" maxlength="15" style="width:200px;text-transform:uppercase;"></label>
+    <button type="submit" class="btn btn-primary">Save</button>
+  </form>
+</div>
+
+<div class="card" style="max-width:1000px;">
   <h2>Franchise outlets ({{ outlets | length }})</h2>
   {% for o in outlets %}
   <form method="post" action="{{ url_for('franchise_admin.outlet_update', outlet_id=o.id) }}" class="flex-row" style="align-items:flex-end;padding:10px 0;border-top:1px solid var(--border);">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
     <label class="field" style="width:auto;margin:0;"><span>Outlet name</span><input type="text" name="name" value="{{ o.name }}" required style="width:170px;"></label>
-    <label class="field" style="width:auto;margin:0;"><span>Location</span><input type="text" name="location" value="{{ o.location }}" style="width:150px;"></label>
-    <label class="field" style="width:auto;margin:0;"><span>Owner name</span><input type="text" name="ownerName" value="{{ o.ownerName }}" style="width:150px;"></label>
-    <label class="field" style="width:auto;margin:0;"><span>Company name</span><input type="text" name="companyName" value="{{ o.companyName }}" style="width:170px;"></label>
-    <label class="field" style="width:auto;margin:0;"><span>Phone</span><input type="tel" name="phone" value="{{ o.phone }}" style="width:130px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Location</span><input type="text" name="location" value="{{ o.location }}" style="width:140px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Owner name</span><input type="text" name="ownerName" value="{{ o.ownerName }}" style="width:140px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Company name</span><input type="text" name="companyName" value="{{ o.companyName }}" style="width:160px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Phone</span><input type="tel" name="phone" value="{{ o.phone }}" style="width:120px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>GST number</span><input type="text" name="gstNumber" value="{{ o.gstNumber }}" maxlength="15" style="width:170px;text-transform:uppercase;"></label>
     <button type="submit" class="btn btn-sm">Save</button>
     <button type="submit" class="btn btn-sm btn-danger" formaction="{{ url_for('franchise_admin.outlet_delete', outlet_id=o.id) }}" formnovalidate onclick="return confirm('Remove {{ o.name | e }}? Its past invoices are kept.');">Remove</button>
   </form>
@@ -24,35 +35,74 @@
   <form method="post" action="{{ url_for('franchise_admin.outlet_create') }}" class="flex-row" style="align-items:flex-end;">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
     <label class="field" style="width:auto;margin:0;"><span>Outlet name</span><input type="text" name="name" required style="width:170px;"></label>
-    <label class="field" style="width:auto;margin:0;"><span>Location</span><input type="text" name="location" style="width:150px;"></label>
-    <label class="field" style="width:auto;margin:0;"><span>Owner name</span><input type="text" name="ownerName" style="width:150px;"></label>
-    <label class="field" style="width:auto;margin:0;"><span>Company name</span><input type="text" name="companyName" style="width:170px;"></label>
-    <label class="field" style="width:auto;margin:0;"><span>Phone</span><input type="tel" name="phone" style="width:130px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Location</span><input type="text" name="location" style="width:140px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Owner name</span><input type="text" name="ownerName" style="width:140px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Company name</span><input type="text" name="companyName" style="width:160px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Phone</span><input type="tel" name="phone" style="width:120px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>GST number</span><input type="text" name="gstNumber" maxlength="15" style="width:170px;text-transform:uppercase;"></label>
+    {% if outlets %}
+    <label class="field" style="width:auto;margin:0;"><span>Start with the dishes of</span>
+      <select name="copyDishesFrom" style="min-width:170px;">
+        <option value="">No dishes yet</option>
+        {% for o in outlets %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
     <button type="submit" class="btn btn-primary">Add outlet</button>
   </form>
 </div>
 
-<div class="card" style="max-width:700px;">
-  <h2>Dishes you supply ({{ dishes | length }})</h2>
-  <p class="text-muted">Food cost is the price per kg charged to the franchise. Changing it applies to new transfers; invoices already made keep the cost they were made with.</p>
+<div class="card" style="max-width:760px;">
+  <h2>Dishes and food cost per outlet</h2>
+  {% if not selected %}
+  <p class="text-muted">Add an outlet above, then set the dishes it is supplied with.</p>
+  {% else %}
+  <p class="text-muted">Every outlet has its own list and its own cost per kg. Changing a cost applies to new transfers; invoices already made keep theirs.</p>
+  <form method="get" class="flex-row" style="align-items:flex-end;margin-bottom:8px;">
+    <label class="field" style="width:auto;margin:0;"><span>Outlet</span>
+      <select name="outletId" onchange="this.form.submit()" style="min-width:240px;">
+        {% for o in outlets %}<option value="{{ o.id }}" {{ 'selected' if o.id == selected.id else '' }}>{{ o.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <noscript><button type="submit" class="btn btn-sm">Show</button></noscript>
+  </form>
+
+  <h3>{{ selected.name }} &mdash; {{ dishes | length }} dish{{ '' if dishes | length == 1 else 'es' }}</h3>
   {% for d in dishes %}
   <form method="post" action="{{ url_for('franchise_admin.dish_update', dish_id=d.id) }}" class="flex-row" style="align-items:flex-end;padding:8px 0;border-top:1px solid var(--border);">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="franchiseId" value="{{ selected.id }}">
     <label class="field" style="width:auto;margin:0;flex:1;min-width:180px;"><span>Dish name</span><input type="text" name="name" value="{{ d.name }}" required></label>
     <label class="field" style="width:auto;margin:0;"><span>Food cost per kg (&#8377;)</span><input type="number" name="costPerKg" value="{{ '%.2f' | format(d.costPerKg) }}" min="0" step="0.01" required style="width:130px;"></label>
     <button type="submit" class="btn btn-sm">Save</button>
-    <button type="submit" class="btn btn-sm btn-danger" formaction="{{ url_for('franchise_admin.dish_delete', dish_id=d.id) }}" formnovalidate onclick="return confirm('Remove {{ d.name | e }} from the supply list? Past invoices are kept.');">Remove</button>
+    <button type="submit" class="btn btn-sm btn-danger" formaction="{{ url_for('franchise_admin.dish_delete', dish_id=d.id) }}" formnovalidate onclick="return confirm('Remove {{ d.name | e }} from {{ selected.name | e }}? Past invoices are kept.');">Remove</button>
   </form>
   {% endfor %}
-  {% if not dishes %}<p class="text-muted">No dishes yet. Add the first one below.</p>{% endif %}
+  {% if not dishes %}<p class="text-muted">No dishes for this outlet yet.</p>{% endif %}
 
-  <h3 style="margin-top:18px;">Add a dish</h3>
+  <h3 style="margin-top:18px;">Add a dish to {{ selected.name }}</h3>
   <form method="post" action="{{ url_for('franchise_admin.dish_create') }}" class="flex-row" style="align-items:flex-end;">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="franchiseId" value="{{ selected.id }}">
     <label class="field" style="width:auto;margin:0;flex:1;min-width:180px;"><span>Dish name</span><input type="text" name="name" required></label>
     <label class="field" style="width:auto;margin:0;"><span>Food cost per kg (&#8377;)</span><input type="number" name="costPerKg" min="0" step="0.01" required style="width:130px;"></label>
     <button type="submit" class="btn btn-primary">Add dish</button>
   </form>
+
+  {% if outlets | length > 1 %}
+  <h3 style="margin-top:18px;">Copy dishes from another outlet</h3>
+  <form method="post" action="{{ url_for('franchise_admin.outlet_copy_dishes', outlet_id=selected.id) }}" class="flex-row" style="align-items:flex-end;">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label class="field" style="width:auto;margin:0;"><span>Copy from</span>
+      <select name="sourceId" required style="min-width:200px;">
+        {% for o in outlets if o.id != selected.id %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="submit" class="btn btn-sm">Copy dishes and costs</button>
+  </form>
+  <p class="text-muted" style="font-size:0.8rem;">Adds the dishes {{ selected.name }} doesn't have yet. Costs of dishes it already has are left alone.</p>
+  {% endif %}
+  {% endif %}
 </div>
 
 <div class="card" style="max-width:700px;">
