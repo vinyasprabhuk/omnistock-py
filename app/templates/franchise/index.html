@@ -66,7 +66,7 @@
   {% else %}<p class="text-muted">Ask an admin to add them in Admin &gt; Franchise Setup.</p>{% endif %}
 </div>
 {% elif outlet %}
-<form method="post" action="{{ url_for('franchise.transfer') }}" data-franchise-form class="card" style="max-width:820px;">
+<form method="post" action="{{ url_for('franchise.transfer') }}" data-franchise-form data-outlet="{{ outlet.name }}" data-location="{{ outlet.location }}" class="card" style="max-width:820px;">
   <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="franchiseId" value="{{ outlet.id }}">
   <div class="flex-row" style="align-items:flex-end;margin-bottom:14px;">
@@ -111,8 +111,10 @@
     </table>
   </div>
 
-  <div style="margin-top:16px;">
+  <div class="flex-row" style="margin-top:16px;">
     <button type="submit" class="btn btn-primary">Transfer &amp; Generate Invoice</button>
+    <button type="button" class="btn btn-whatsapp js-whatsapp" data-number="{{ kitchen_whatsapp }}">Share on WhatsApp</button>
+    <span class="text-muted js-whatsapp-note" style="font-size:0.85rem;" role="status"></span>
   </div>
 </form>
 {% endif %}

@@ -12,6 +12,12 @@
     <label class="field" style="width:auto;margin:0;"><span>Your GST number</span><input type="text" name="gstNumber" value="{{ supplier_gstin }}" placeholder="33ABCDE1234F1Z5" maxlength="15" style="width:200px;text-transform:uppercase;"></label>
     <button type="submit" class="btn btn-primary">Save</button>
   </form>
+  <form method="post" action="{{ url_for('franchise_admin.whatsapp_save') }}" class="flex-row" style="align-items:flex-end;margin-top:14px;">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label class="field" style="width:auto;margin:0;"><span>Kitchen team WhatsApp number (optional)</span><input type="tel" name="number" value="{{ kitchen_whatsapp }}" placeholder="919876543210" style="width:220px;"></label>
+    <button type="submit" class="btn btn-primary">Save</button>
+  </form>
+  <p class="text-muted" style="font-size:0.8rem;margin:8px 0 0;">With a number, <strong>Share on WhatsApp</strong> opens a chat with it. Leave it empty and WhatsApp asks who to send the indent to, so you can pick the kitchen group.</p>
 </div>
 
 <div class="card" style="max-width:1000px;">

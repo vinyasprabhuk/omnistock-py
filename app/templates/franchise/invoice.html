@@ -8,6 +8,7 @@
   {% else %}
   <a href="{{ url_for('franchise.index') }}" class="btn btn-sm">&larr; Franchise Transfer</a>
   <a href="{{ url_for('franchise.edit', invoice_id=invoice.id) }}" class="btn btn-sm">Edit invoice</a>
+  <a href="{{ whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-sm btn-whatsapp">Share indent on WhatsApp</a>
   {% endif %}
   <button type="button" class="btn btn-sm" onclick="window.print()">Print</button>
 </div>
