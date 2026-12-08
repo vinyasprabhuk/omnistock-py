@@ -92,7 +92,7 @@ def outlet(slug: str):
 def outlet_invoice(slug: str, invoice_id: str):
     outlet = _outlet_or_404(slug)
     inv = svc.get_invoice(g.conn, invoice_id)
-    if inv is None or inv["franchiseId"] != outlet["id"]:
+    if inv is None or inv["franchiseId"] != outlet["id"] or inv["status"] == svc.STATUS_DELETED:
         abort(404)
     return render_template("franchise/invoice.html", invoice=inv, gst_labels=svc.GST_LABELS, today=today_key(),
                            supplier_gstin=inv["supplierGstNumber"], read_only=True,

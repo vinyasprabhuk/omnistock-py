@@ -7,16 +7,36 @@
   {% if current_user.role in ('ADMIN', 'MANAGER') %}<a href="{{ url_for('franchise.invoice', invoice_id=invoice.id) }}" class="btn btn-sm">Open to edit or mark paid</a>{% endif %}
   {% else %}
   <a href="{{ url_for('franchise.index') }}" class="btn btn-sm">&larr; Franchise Transfer</a>
+  {% if invoice.status != 'DELETED' %}
   <a href="{{ url_for('franchise.edit', invoice_id=invoice.id) }}" class="btn btn-sm">Edit invoice</a>
   <a href="{{ whatsapp_url }}" target="_blank" rel="noopener" class="btn btn-sm btn-whatsapp">Share indent on WhatsApp</a>
   {% endif %}
+  {% endif %}
   <button type="button" class="btn btn-sm" onclick="window.print()">Print</button>
+  {% if not read_only and current_user.role == 'ADMIN' and invoice.status != 'DELETED' %}
+  <form method="post" action="{{ url_for('franchise.delete', invoice_id=invoice.id) }}" style="margin:0;margin-left:auto;" onsubmit="return confirm('Delete invoice {{ invoice.invoiceNumber }}? It leaves every list and total. You can restore it later from the Franchise Transfer page.');">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-sm btn-danger">Delete invoice</button>
+  </form>
+  {% endif %}
 </div>
 
 {% if read_only %}
 <div class="card invoice-sheet no-print" style="margin-bottom:12px;">
   {% if invoice.paymentStatus == 'PAID' %}<p style="margin:0;"><span class="badge badge-success">Paid</span> Payment received{% if invoice.paidOn %} on {{ invoice.paidOn }}{% endif %}.</p>
   {% else %}<p style="margin:0;"><span class="badge badge-danger">Unpaid</span> {{ invoice.daysUnpaid }} day{{ '' if invoice.daysUnpaid == 1 else 's' }} since the invoice date.</p>{% endif %}
+</div>
+{% elif invoice.status == 'DELETED' %}
+<div class="card invoice-sheet no-print" style="margin-bottom:12px;">
+  <div class="flex-row" style="justify-content:space-between;">
+    <p style="margin:0;"><span class="badge badge-danger">Deleted</span> This invoice was deleted{% if invoice.deletedAt %} on {{ invoice.deletedAt[:10] }}{% endif %}. It is not in any list, total or dashboard.</p>
+    {% if current_user.role == 'ADMIN' %}
+    <form method="post" action="{{ url_for('franchise.restore', invoice_id=invoice.id) }}" style="margin:0;">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="btn btn-sm btn-primary">Restore invoice</button>
+    </form>
+    {% endif %}
+  </div>
 </div>
 {% else %}
 <div class="card invoice-sheet no-print" style="margin-bottom:12px;">
@@ -50,8 +70,8 @@
     </div>
     <div style="text-align:right;">
       <p style="margin:0;">
-        <span class="badge badge-success">{{ invoice.status | title }}</span>
-        {% if invoice.paymentStatus == 'PAID' %}<span class="badge badge-success">Paid</span>{% else %}<span class="badge badge-danger">Unpaid</span>{% endif %}
+        {% if invoice.status == 'DELETED' %}<span class="badge badge-danger">Deleted</span>{% else %}<span class="badge badge-success">{{ invoice.status | title }}</span>{% endif %}
+        {% if invoice.status == 'DELETED' %}{% elif invoice.paymentStatus == 'PAID' %}<span class="badge badge-success">Paid</span>{% else %}<span class="badge badge-danger">Unpaid</span>{% endif %}
       </p>
       <p class="text-muted" style="margin:6px 0 0;">Date: {{ invoice.invoiceDate }}</p>
       <p class="text-muted" style="margin:2px 0 0;">{{ invoice.shipmentName }}</p>
