@@ -44,6 +44,7 @@ def index():
         invoices=svc.list_invoices(conn, days=days, payment=payment), payment=payment, days=days,
         summary=svc.payment_summary(conn, days), summary_days=svc.SUMMARY_DAYS,
         gst_rates=svc.GST_RATES, gst_labels=svc.GST_LABELS, today=today_key(),
+        kitchen_whatsapp=svc.get_kitchen_whatsapp(conn),
     )
 
 
@@ -72,7 +73,8 @@ def invoice(invoice_id: str):
     if inv is None:
         abort(404)
     return render_template("franchise/invoice.html", invoice=inv, gst_labels=svc.GST_LABELS, today=today_key(),
-                           supplier_gstin=inv["supplierGstNumber"])
+                           supplier_gstin=inv["supplierGstNumber"],
+                           whatsapp_url=svc.whatsapp_url(svc.invoice_indent_message(inv), svc.get_kitchen_whatsapp(g.conn)))
 
 
 @bp.route("/invoices/<invoice_id>/edit", methods=["GET", "POST"])
@@ -136,7 +138,7 @@ def setup():
     return render_template(
         "admin/franchise.html", outlets=outlets, selected=selected, shipments=svc.list_shipments(conn),
         dishes=svc.list_dishes(conn, selected["id"]) if selected else [],
-        supplier_gstin=svc.get_supplier_gstin(conn),
+        supplier_gstin=svc.get_supplier_gstin(conn), kitchen_whatsapp=svc.get_kitchen_whatsapp(conn),
     )
 
 
@@ -162,6 +164,16 @@ def business_save():
     except ValueError as e:
         return _failed(e)
     return _done("Your GST number is saved. It appears on new invoices." if gstin else "Your GST number is cleared.")
+
+
+@admin_bp.route("/whatsapp", methods=["POST"])
+@require_role("ADMIN")
+def whatsapp_save():
+    try:
+        number = svc.set_kitchen_whatsapp(g.conn, request.form.get("number"))
+    except ValueError as e:
+        return _failed(e)
+    return _done("Kitchen team WhatsApp number saved." if number else "Kitchen team WhatsApp number cleared.")
 
 
 @admin_bp.route("/outlets/create", methods=["POST"])

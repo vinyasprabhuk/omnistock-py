@@ -4,6 +4,8 @@ generates a SHIPPED invoice, the payment status and unpaid summary, and editing
 an invoice by removing or adding items."""
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from app.dates import shift_date_key, today_key
@@ -534,3 +536,72 @@ class TestUpgradeFromTheFirstRelease:
         assert svc.get_outlet(conn, "o1")["gstNumber"] == ""
         svc.ensure_schema(conn)  # idempotent: nothing is copied twice
         assert len(svc.list_dishes(conn, "o1")) == 1
+
+
+class TestWhatsAppIndent:
+    """The indent for the kitchen team: dish and kg, no prices, as a WhatsApp link."""
+
+    def test_message_lists_the_dishes_by_kg_with_a_total_and_no_prices(self):
+        text = svc.indent_message("Anna Nagar", "Chennai", "Morning Shipment", "2026-12-08",
+                                  [("Idli Batter", 12.5), ("Sambar", 8)], "INV-0007")
+        assert text.splitlines() == [
+            "*Indent - Morning Shipment*", "Outlet: Anna Nagar - Chennai", "Date: 08 Dec 2026", "Invoice: INV-0007", "",
+            "1. Idli Batter - 12.5 kg", "2. Sambar - 8 kg", "", "Total: 20.5 kg"]
+        assert "₹" not in text
+
+    def test_message_without_a_location_or_invoice_number(self):
+        text = svc.indent_message("Anna Nagar", "", "Evening Shipment", "2026-01-02", [("Kesari", 0.25)])
+        assert "Outlet: Anna Nagar\n" in text and "Invoice" not in text and "0.25 kg" in text
+
+    def test_link_goes_to_the_number_when_set_and_to_the_contact_picker_when_not(self):
+        assert svc.whatsapp_url("a b\nc", "919876543210") == "https://wa.me/919876543210?text=a%20b%0Ac"
+        assert svc.whatsapp_url("a b").startswith("https://wa.me/?text=a%20b")
+
+    def test_number_is_cleaned_validated_and_cleared(self, full_db_conn):
+        assert svc.set_kitchen_whatsapp(full_db_conn, "98400 12345") == "919840012345"
+        assert svc.set_kitchen_whatsapp(full_db_conn, "+91 98400-12345") == "919840012345"
+        assert svc.get_kitchen_whatsapp(full_db_conn) == "919840012345"
+        for bad in ("abc", "12345", "1234567890123456"):
+            with pytest.raises(ValueError):
+                svc.set_kitchen_whatsapp(full_db_conn, bad)
+        assert svc.get_kitchen_whatsapp(full_db_conn) == "919840012345"
+        assert svc.set_kitchen_whatsapp(full_db_conn, "") == ""
+
+    def test_admin_saves_the_number_from_setup(self, full_app, full_db_conn):
+        client = _client(full_app, full_db_conn)
+        assert "saved" in _post(client, "/admin/franchise/whatsapp", number="9840012345").get_data(as_text=True)
+        assert svc.get_kitchen_whatsapp(full_db_conn) == "919840012345"
+        assert "919840012345" in client.get("/admin/franchise").get_data(as_text=True)
+        assert "digits only" in _post(client, "/admin/franchise/whatsapp", number="call me").get_data(as_text=True)
+        assert "cleared" in _post(client, "/admin/franchise/whatsapp", number="").get_data(as_text=True)
+
+    def test_invoice_page_has_a_share_link_with_the_indent_and_no_prices(self, full_app, full_db_conn, setup_data):
+        from urllib.parse import parse_qs, urlparse
+        svc.set_kitchen_whatsapp(full_db_conn, "9840012345")
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="2.5", sambar="4", date="2026-12-08")
+        html = _client(full_app, full_db_conn).get(f"/franchise/invoices/{inv_id}").get_data(as_text=True)
+        assert "Share indent on WhatsApp" in html
+        import re
+        from html import unescape
+        link = unescape(re.search(r'href="(https://wa\.me/[^"]+)"', html).group(1))
+        url = urlparse(link)
+        assert url.path == "/919840012345"
+        text = parse_qs(url.query)["text"][0]
+        assert "*Indent - Morning Shipment*" in text and "Anna Nagar" in text and "INV-0001" in text
+        assert "1. Idli Batter - 2.5 kg" in text and "2. Sambar - 4 kg" in text and "Total: 6.5 kg" in text
+        assert "₹" not in text and "200" not in text
+
+    def test_transfer_form_has_the_share_button_carrying_the_number(self, full_app, full_db_conn, setup_data):
+        svc.set_kitchen_whatsapp(full_db_conn, "9840012345")
+        html = _client(full_app, full_db_conn).get(f"/franchise?franchiseId={setup_data['outlet']}").get_data(as_text=True)
+        assert "Share on WhatsApp" in html and 'data-number="919840012345"' in html
+        assert 'data-outlet="Anna Nagar"' in html
+
+    def test_a_franchisee_never_gets_the_share_link(self, full_app, full_db_conn, setup_data):
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="1")
+        franchisee = f"fr_{uuid.uuid4().hex[:6]}"
+        from app.services import admin as admin_service
+        admin_service.create_user(full_db_conn, "Owner", franchisee, "franchise-pass-1", "FRANCHISEE", None, None, setup_data["outlet"])
+        client = full_app.test_client()
+        login(client, franchisee, "franchise-pass-1")
+        assert "wa.me" not in client.get(f"/shipments/invoices/{inv_id}").get_data(as_text=True)

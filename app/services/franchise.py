@@ -29,7 +29,9 @@ import math
 import re
 import sqlite3
 
-from app.dates import now_db, parse_date_key, shift_date_key, today_key
+from urllib.parse import quote
+
+from app.dates import format_date_key, now_db, parse_date_key, shift_date_key, today_key
 from app.db import new_id
 
 GST_RATES = (0, 5, 18)
@@ -245,6 +247,61 @@ def set_supplier_gstin(conn: sqlite3.Connection, value: str | None) -> str:
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (gstin,))
     conn.commit()
     return gstin
+
+
+def get_kitchen_whatsapp(conn: sqlite3.Connection) -> str:
+    ensure_schema(conn)
+    row = conn.execute("SELECT value FROM FranchiseSetting WHERE key = 'kitchenWhatsapp'").fetchone()
+    return row["value"] if row else ""
+
+
+def set_kitchen_whatsapp(conn: sqlite3.Connection, value: str | None) -> str:
+    """The kitchen team's WhatsApp number, digits with country code (a bare 10-digit
+    Indian number gets 91 in front). Blank clears it."""
+    ensure_schema(conn)
+    digits = re.sub(r"[\s+\-()]", "", value or "")
+    if digits and not digits.isdigit():
+        raise ValueError("Enter the WhatsApp number with digits only, like 919876543210.")
+    if len(digits) == 10:
+        digits = "91" + digits
+    if digits and not 11 <= len(digits) <= 15:
+        raise ValueError("Enter the WhatsApp number with its country code, like 919876543210.")
+    conn.execute(
+        "INSERT INTO FranchiseSetting (key, value) VALUES ('kitchenWhatsapp', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (digits,))
+    conn.commit()
+    return digits
+
+
+def _kg_text(kg: float) -> str:
+    return f"{kg:.3f}".rstrip("0").rstrip(".")
+
+
+def indent_message(outlet_name: str, location: str, shipment_name: str, date_key: str,
+                   lines: list[tuple[str, float]], invoice_number: str | None = None) -> str:
+    """The indent for the kitchen team: what to prepare and pack, by kg. No prices --
+    the kitchen doesn't need them. (static/js/franchise-transfer.js builds the same text
+    from the form before an invoice exists; keep the two in step.)"""
+    where = f"{outlet_name} - {location}" if location else outlet_name
+    out = [f"*Indent - {shipment_name}*", f"Outlet: {where}", f"Date: {format_date_key(date_key)}"]
+    if invoice_number:
+        out.append(f"Invoice: {invoice_number}")
+    out.append("")
+    out += [f"{n}. {name} - {_kg_text(kg)} kg" for n, (name, kg) in enumerate(lines, 1)]
+    out += ["", f"Total: {_kg_text(sum(kg for _, kg in lines))} kg"]
+    return "\n".join(out)
+
+
+def invoice_indent_message(invoice: dict) -> str:
+    return indent_message(invoice["franchiseName"], invoice["location"], invoice["shipmentName"], invoice["invoiceDate"],
+                          [(l["dishName"], l["qtyKg"]) for l in invoice["lines"]], invoice["invoiceNumber"])
+
+
+def whatsapp_url(text: str, number: str | None = None) -> str:
+    """A wa.me link that opens WhatsApp with the text ready to send: straight to the
+    kitchen team's number when one is set, otherwise WhatsApp asks who to send it to
+    (so a group works too)."""
+    return f"https://wa.me/{number or ''}?text={quote(text, safe='')}"
 
 
 # --- Outlets ---

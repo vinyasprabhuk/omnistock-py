@@ -35,6 +35,35 @@
     form.querySelector('.js-total').textContent = money(round2(subtotal + gstAmount));
   }
 
+  // "Share on WhatsApp" on the transfer form: the indent for the kitchen team (dish and
+  // kg only, no prices), built from what has been typed so far. Same wording as
+  // indent_message() in app/services/franchise.py, which does it for a saved invoice.
+  var share = form.querySelector('.js-whatsapp');
+  if (share) {
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var kgText = function (n) { return String(parseFloat(n.toFixed(3))); };
+    share.addEventListener('click', function () {
+      var note = form.querySelector('.js-whatsapp-note');
+      var lines = [];
+      form.querySelectorAll('.js-line').forEach(function (row) {
+        var kg = parseFloat(row.querySelector('.js-kg').value);
+        if (isFinite(kg) && kg > 0) lines.push([row.cells[0].textContent.trim(), kg]);
+      });
+      if (!lines.length) { note.textContent = 'Enter the kg for at least one dish first.'; return; }
+      note.textContent = '';
+      var shipment = form.querySelector('input[name="shipmentId"]:checked');
+      var d = (form.querySelector('input[name="invoiceDate"]').value || '').split('-');
+      var date = d.length === 3 ? d[2] + ' ' + months[parseInt(d[1], 10) - 1] + ' ' + d[0] : '';
+      var outlet = form.dataset.location ? form.dataset.outlet + ' - ' + form.dataset.location : form.dataset.outlet;
+      var total = 0;
+      var text = ['*Indent - ' + (shipment ? shipment.nextElementSibling.textContent.trim() : 'Shipment') + '*',
+                  'Outlet: ' + outlet, 'Date: ' + date, ''];
+      lines.forEach(function (l, i) { total += l[1]; text.push((i + 1) + '. ' + l[0] + ' - ' + kgText(l[1]) + ' kg'); });
+      text.push('', 'Total: ' + kgText(total) + ' kg');
+      window.open('https://wa.me/' + (share.dataset.number || '') + '?text=' + encodeURIComponent(text.join('\n')), '_blank', 'noopener');
+    });
+  }
+
   form.addEventListener('input', recalc);
   form.addEventListener('change', recalc);
   recalc();
