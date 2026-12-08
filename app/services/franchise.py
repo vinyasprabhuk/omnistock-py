@@ -3,15 +3,18 @@ Franchise transfer: the central kitchen supplies dishes (by the kg) to
 franchise outlets in named shipments (e.g. Morning / Evening) and bills
 them.
 
-Admin configures three things -- the outlets (name, location, owner,
-company, phone), the dishes supplied with their food cost per kg, and the
-shipments. The Franchise Transfer page then takes a kg per dish, prices it
-from that configuration, adds GST (No GST / 5% / 18%) and generates an
-invoice with status SHIPPED, which can be edited afterwards.
+Admin configures the outlets (name, location, owner, company, phone, GST
+number), the dishes each outlet is supplied with -- every outlet has its own
+list and its own food cost per kg -- and the shipments, plus the supplier's
+own GST number. The Franchise Transfer page then takes a kg per dish, prices
+it from that outlet's list, adds GST (No GST / 5% / 18%) and generates an
+invoice with status SHIPPED and payment UNPAID, which is marked paid once the
+money is received. Afterwards an invoice can only have items removed or added
+(at today's cost) -- the rate of a line already on it never changes.
 
-An invoice snapshots the outlet's details and each line's dish name and
-rate when it is made, so later edits to the setup (a new price, a renamed
-outlet) never rewrite a bill that has already gone out.
+An invoice snapshots the outlet's details, both GST numbers and each line's
+dish name and rate when it is made, so later edits to the setup never rewrite
+a bill that has already gone out.
 
 The tables are created on first use (CREATE TABLE IF NOT EXISTS), so a
 deploy needs no manual migration -- tools/migrate_add_franchise.py runs the
@@ -20,14 +23,19 @@ same SQL for anyone who prefers to do it by hand.
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 
-from app.dates import now_db, today_key
+from app.dates import now_db, parse_date_key, shift_date_key, today_key
 from app.db import new_id
 
 GST_RATES = (0, 5, 18)
 GST_LABELS = {0: "No GST", 5: "5%", 18: "18%"}
 STATUS_SHIPPED = "SHIPPED"
+UNPAID = "UNPAID"
+PAID = "PAID"
+SUMMARY_DAYS = (7, 15, 30, 60, 90)
+DEFAULT_SUMMARY_DAYS = 30
 MAX_KG = 100_000
 MAX_COST_PER_KG = 1_000_000
 
@@ -39,6 +47,7 @@ CREATE TABLE IF NOT EXISTS Franchise (
     ownerName TEXT NOT NULL DEFAULT '',
     companyName TEXT NOT NULL DEFAULT '',
     phone TEXT NOT NULL DEFAULT '',
+    gstNumber TEXT NOT NULL DEFAULT '',
     active INTEGER NOT NULL DEFAULT 1,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
@@ -46,6 +55,7 @@ CREATE TABLE IF NOT EXISTS Franchise (
 
 CREATE TABLE IF NOT EXISTS FranchiseDish (
     id TEXT PRIMARY KEY,
+    franchiseId TEXT REFERENCES Franchise(id),
     name TEXT NOT NULL,
     costPerKg REAL NOT NULL DEFAULT 0,
     sortOrder INTEGER NOT NULL DEFAULT 0,
@@ -62,6 +72,11 @@ CREATE TABLE IF NOT EXISTS FranchiseShipment (
     createdAt TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS FranchiseSetting (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS FranchiseInvoice (
     id TEXT PRIMARY KEY,
     invoiceNumber TEXT NOT NULL UNIQUE,
@@ -71,6 +86,8 @@ CREATE TABLE IF NOT EXISTS FranchiseInvoice (
     ownerName TEXT NOT NULL DEFAULT '',
     companyName TEXT NOT NULL DEFAULT '',
     phone TEXT NOT NULL DEFAULT '',
+    franchiseGstNumber TEXT NOT NULL DEFAULT '',
+    supplierGstNumber TEXT NOT NULL DEFAULT '',
     shipmentId TEXT REFERENCES FranchiseShipment(id),
     shipmentName TEXT NOT NULL,
     invoiceDate TEXT NOT NULL,
@@ -79,6 +96,8 @@ CREATE TABLE IF NOT EXISTS FranchiseInvoice (
     gstAmount REAL NOT NULL DEFAULT 0,
     total REAL NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'SHIPPED',
+    paymentStatus TEXT NOT NULL DEFAULT 'UNPAID',
+    paidOn TEXT,
     createdById TEXT REFERENCES User(id),
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
@@ -98,9 +117,45 @@ CREATE TABLE IF NOT EXISTS FranchiseInvoiceLine (
 CREATE INDEX IF NOT EXISTS FranchiseInvoiceLine_invoice_idx ON FranchiseInvoiceLine(invoiceId);
 """
 
+# Columns added after the first release: tables made by an earlier version of
+# this file get them added in place.
+_ADDED_COLUMNS = (
+    ("Franchise", "gstNumber", "TEXT NOT NULL DEFAULT ''"),
+    ("FranchiseDish", "franchiseId", "TEXT REFERENCES Franchise(id)"),
+    ("FranchiseInvoice", "franchiseGstNumber", "TEXT NOT NULL DEFAULT ''"),
+    ("FranchiseInvoice", "supplierGstNumber", "TEXT NOT NULL DEFAULT ''"),
+    ("FranchiseInvoice", "paymentStatus", "TEXT NOT NULL DEFAULT 'UNPAID'"),
+    ("FranchiseInvoice", "paidOn", "TEXT"),
+)
+
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    for table, column, ddl in _ADDED_COLUMNS:
+        if column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS FranchiseDish_franchise_idx ON FranchiseDish(franchiseId)")
+    _spread_shared_dishes(conn)
+    conn.commit()
+
+
+def _spread_shared_dishes(conn: sqlite3.Connection) -> None:
+    """The first release had one dish list for every outlet. Give each outlet
+    its own copy of any such shared dish (so nothing it could be sent changes)
+    and retire the shared one."""
+    shared = conn.execute("SELECT * FROM FranchiseDish WHERE franchiseId IS NULL AND active = 1").fetchall()
+    outlets = conn.execute("SELECT id FROM Franchise WHERE active = 1").fetchall()
+    if not shared or not outlets:
+        return
+    now = now_db()
+    for dish in shared:
+        for outlet in outlets:
+            conn.execute(
+                "INSERT INTO FranchiseDish (id, franchiseId, name, costPerKg, sortOrder, active, createdAt, updatedAt) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+                (new_id(), outlet["id"], dish["name"], dish["costPerKg"], dish["sortOrder"], now, now),
+            )
+        conn.execute("UPDATE FranchiseDish SET active = 0, updatedAt = ? WHERE id = ?", (now, dish["id"]))
 
 
 # --- Input helpers ---
@@ -128,6 +183,17 @@ def _number(raw: str | float | None, label: str, maximum: float) -> float | None
     return value
 
 
+_GSTIN_RE = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$")
+
+
+def _gstin(value: str | None, label: str) -> str:
+    """Blank is fine; otherwise a 15-character GST number (upper-cased)."""
+    text = "".join((value or "").split()).upper()
+    if text and not _GSTIN_RE.match(text):
+        raise ValueError(f"{label} should be 15 characters, like 33ABCDE1234F1Z5.")
+    return text
+
+
 def parse_gst(raw: str | float | None) -> int:
     try:
         rate = int(float(raw if raw not in (None, "") else 0))
@@ -142,6 +208,37 @@ def _money(value: float) -> float:
     return round(value + 1e-9, 2)
 
 
+def _date(raw: str | None) -> str:
+    value = (raw or "").strip() or today_key()
+    parts = value.split("-")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts) or len(parts[0]) != 4:
+        raise ValueError("Enter the date as a valid date.")
+    try:
+        from datetime import date
+        date(int(parts[0]), int(parts[1]), int(parts[2]))
+    except ValueError:
+        raise ValueError("Enter the date as a valid date.") from None
+    return value
+
+
+# --- Business details ---
+
+def get_supplier_gstin(conn: sqlite3.Connection) -> str:
+    ensure_schema(conn)
+    row = conn.execute("SELECT value FROM FranchiseSetting WHERE key = 'supplierGstNumber'").fetchone()
+    return row["value"] if row else ""
+
+
+def set_supplier_gstin(conn: sqlite3.Connection, value: str | None) -> str:
+    ensure_schema(conn)
+    gstin = _gstin(value, "Your GST number")
+    conn.execute(
+        "INSERT INTO FranchiseSetting (key, value) VALUES ('supplierGstNumber', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (gstin,))
+    conn.commit()
+    return gstin
+
+
 # --- Outlets ---
 
 def list_outlets(conn: sqlite3.Connection) -> list[dict]:
@@ -149,37 +246,50 @@ def list_outlets(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT * FROM Franchise WHERE active = 1 ORDER BY name COLLATE NOCASE")]
 
 
-def _outlet_fields(name, location, owner_name, company_name, phone) -> dict:
+def get_outlet(conn: sqlite3.Connection, outlet_id: str) -> dict | None:
+    ensure_schema(conn)
+    row = conn.execute("SELECT * FROM Franchise WHERE id = ? AND active = 1", (outlet_id or "",)).fetchone()
+    return dict(row) if row else None
+
+
+def _outlet_fields(name, location, owner_name, company_name, phone, gst_number) -> dict:
     return {
         "name": _text(name, "Outlet name", required=True),
         "location": _text(location, "Location"),
         "ownerName": _text(owner_name, "Owner name"),
         "companyName": _text(company_name, "Company name"),
         "phone": _text(phone, "Phone number", limit=30),
+        "gstNumber": _gstin(gst_number, "GST number"),
     }
 
 
-def create_outlet(conn, name, location, owner_name, company_name, phone) -> str:
+def create_outlet(conn, name, location, owner_name, company_name, phone, gst_number="", copy_dishes_from=None) -> str:
+    """copy_dishes_from: another outlet whose dishes and costs the new one starts with."""
     ensure_schema(conn)
-    f = _outlet_fields(name, location, owner_name, company_name, phone)
+    f = _outlet_fields(name, location, owner_name, company_name, phone, gst_number)
+    if copy_dishes_from and get_outlet(conn, copy_dishes_from) is None:
+        raise ValueError("The outlet to copy dishes from no longer exists.")
     outlet_id, now = new_id(), now_db()
     conn.execute(
-        "INSERT INTO Franchise (id, name, location, ownerName, companyName, phone, active, createdAt, updatedAt) "
-        "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
-        (outlet_id, f["name"], f["location"], f["ownerName"], f["companyName"], f["phone"], now, now),
+        "INSERT INTO Franchise (id, name, location, ownerName, companyName, phone, gstNumber, active, createdAt, updatedAt) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+        (outlet_id, f["name"], f["location"], f["ownerName"], f["companyName"], f["phone"], f["gstNumber"], now, now),
     )
     conn.commit()
+    if copy_dishes_from:
+        copy_dishes(conn, copy_dishes_from, outlet_id)
     return outlet_id
 
 
-def update_outlet(conn, outlet_id, name, location, owner_name, company_name, phone) -> None:
+def update_outlet(conn, outlet_id, name, location, owner_name, company_name, phone, gst_number="") -> None:
     ensure_schema(conn)
-    if conn.execute("SELECT 1 FROM Franchise WHERE id = ? AND active = 1", (outlet_id,)).fetchone() is None:
+    if get_outlet(conn, outlet_id) is None:
         raise LookupError(outlet_id)
-    f = _outlet_fields(name, location, owner_name, company_name, phone)
+    f = _outlet_fields(name, location, owner_name, company_name, phone, gst_number)
     conn.execute(
-        "UPDATE Franchise SET name = ?, location = ?, ownerName = ?, companyName = ?, phone = ?, updatedAt = ? WHERE id = ?",
-        (f["name"], f["location"], f["ownerName"], f["companyName"], f["phone"], now_db(), outlet_id),
+        "UPDATE Franchise SET name = ?, location = ?, ownerName = ?, companyName = ?, phone = ?, gstNumber = ?, "
+        "updatedAt = ? WHERE id = ?",
+        (f["name"], f["location"], f["ownerName"], f["companyName"], f["phone"], f["gstNumber"], now_db(), outlet_id),
     )
     conn.commit()
 
@@ -187,67 +297,101 @@ def update_outlet(conn, outlet_id, name, location, owner_name, company_name, pho
 def remove_outlet(conn, outlet_id) -> str:
     """Soft-removes (existing invoices keep their snapshot). Returns the name."""
     ensure_schema(conn)
-    row = conn.execute("SELECT name FROM Franchise WHERE id = ? AND active = 1", (outlet_id,)).fetchone()
-    if row is None:
+    outlet = get_outlet(conn, outlet_id)
+    if outlet is None:
         raise LookupError(outlet_id)
     conn.execute("UPDATE Franchise SET active = 0, updatedAt = ? WHERE id = ?", (now_db(), outlet_id))
     conn.commit()
-    return row["name"]
+    return outlet["name"]
 
 
-# --- Dishes ---
+# --- Dishes (each outlet has its own list and its own cost) ---
 
-def list_dishes(conn: sqlite3.Connection) -> list[dict]:
+def list_dishes(conn: sqlite3.Connection, franchise_id: str) -> list[dict]:
     ensure_schema(conn)
     return [dict(r) for r in conn.execute(
-        "SELECT * FROM FranchiseDish WHERE active = 1 ORDER BY sortOrder, name COLLATE NOCASE")]
+        "SELECT * FROM FranchiseDish WHERE active = 1 AND franchiseId = ? ORDER BY sortOrder, name COLLATE NOCASE",
+        (franchise_id or "",))]
 
 
-def _dish_fields(conn, name, cost, exclude_id=None) -> tuple[str, float]:
+def _dish_fields(conn, franchise_id, name, cost, exclude_id=None) -> tuple[str, float]:
     name = _text(name, "Dish name", required=True)
     cost_value = _number(cost, "Food cost per kg", MAX_COST_PER_KG)
     if cost_value is None:
         raise ValueError("Food cost per kg is required.")
     clash = conn.execute(
-        "SELECT id FROM FranchiseDish WHERE active = 1 AND lower(name) = lower(?) AND id != ?",
-        (name, exclude_id or ""),
+        "SELECT id FROM FranchiseDish WHERE active = 1 AND franchiseId = ? AND lower(name) = lower(?) AND id != ?",
+        (franchise_id, name, exclude_id or ""),
     ).fetchone()
     if clash:
-        raise ValueError(f"{name} is already in the list.")
+        raise ValueError(f"{name} is already in this outlet's list.")
     return name, cost_value
 
 
-def create_dish(conn, name, cost) -> str:
-    ensure_schema(conn)
-    name, cost_value = _dish_fields(conn, name, cost)
-    max_sort = conn.execute("SELECT MAX(sortOrder) FROM FranchiseDish").fetchone()[0]
+def _insert_dish(conn, franchise_id, name, cost_value) -> str:
+    max_sort = conn.execute("SELECT MAX(sortOrder) FROM FranchiseDish WHERE franchiseId = ?", (franchise_id,)).fetchone()[0]
     dish_id, now = new_id(), now_db()
     conn.execute(
-        "INSERT INTO FranchiseDish (id, name, costPerKg, sortOrder, active, createdAt, updatedAt) VALUES (?, ?, ?, ?, 1, ?, ?)",
-        (dish_id, name, cost_value, (max_sort if max_sort is not None else -1) + 1, now, now),
+        "INSERT INTO FranchiseDish (id, franchiseId, name, costPerKg, sortOrder, active, createdAt, updatedAt) "
+        "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+        (dish_id, franchise_id, name, cost_value, (max_sort if max_sort is not None else -1) + 1, now, now),
     )
+    return dish_id
+
+
+def create_dish(conn, franchise_id, name, cost) -> str:
+    ensure_schema(conn)
+    if get_outlet(conn, franchise_id) is None:
+        raise ValueError("Choose a franchise outlet first.")
+    name, cost_value = _dish_fields(conn, franchise_id, name, cost)
+    dish_id = _insert_dish(conn, franchise_id, name, cost_value)
     conn.commit()
     return dish_id
 
 
-def update_dish(conn, dish_id, name, cost) -> None:
-    ensure_schema(conn)
-    if conn.execute("SELECT 1 FROM FranchiseDish WHERE id = ? AND active = 1", (dish_id,)).fetchone() is None:
+def _get_dish(conn, dish_id) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM FranchiseDish WHERE id = ? AND active = 1", (dish_id,)).fetchone()
+    if row is None:
         raise LookupError(dish_id)
-    name, cost_value = _dish_fields(conn, name, cost, exclude_id=dish_id)
+    return row
+
+
+def update_dish(conn, dish_id, name, cost) -> str:
+    """Returns the id of the outlet the dish belongs to."""
+    ensure_schema(conn)
+    dish = _get_dish(conn, dish_id)
+    name, cost_value = _dish_fields(conn, dish["franchiseId"], name, cost, exclude_id=dish_id)
     conn.execute("UPDATE FranchiseDish SET name = ?, costPerKg = ?, updatedAt = ? WHERE id = ?",
                  (name, cost_value, now_db(), dish_id))
     conn.commit()
+    return dish["franchiseId"]
 
 
-def remove_dish(conn, dish_id) -> str:
+def remove_dish(conn, dish_id) -> tuple[str, str]:
+    """Returns (dish name, outlet id)."""
     ensure_schema(conn)
-    row = conn.execute("SELECT name FROM FranchiseDish WHERE id = ? AND active = 1", (dish_id,)).fetchone()
-    if row is None:
-        raise LookupError(dish_id)
+    dish = _get_dish(conn, dish_id)
     conn.execute("UPDATE FranchiseDish SET active = 0, updatedAt = ? WHERE id = ?", (now_db(), dish_id))
     conn.commit()
-    return row["name"]
+    return dish["name"], dish["franchiseId"]
+
+
+def copy_dishes(conn, source_id, target_id) -> int:
+    """Adds every dish (with its cost) of one outlet to another, skipping names the
+    target already has. Returns how many were added."""
+    ensure_schema(conn)
+    if get_outlet(conn, source_id) is None or get_outlet(conn, target_id) is None:
+        raise LookupError(source_id)
+    if source_id == target_id:
+        raise ValueError("Choose a different outlet to copy from.")
+    have = {d["name"].lower() for d in list_dishes(conn, target_id)}
+    added = 0
+    for dish in list_dishes(conn, source_id):
+        if dish["name"].lower() not in have:
+            _insert_dish(conn, target_id, dish["name"], dish["costPerKg"])
+            added += 1
+    conn.commit()
+    return added
 
 
 # --- Shipments ---
@@ -317,22 +461,8 @@ def _totals(amounts: list[float], gst_rate: int) -> tuple[float, float, float]:
     return subtotal, gst_amount, _money(subtotal + gst_amount)
 
 
-def _date(raw: str | None) -> str:
-    value = (raw or "").strip() or today_key()
-    parts = value.split("-")
-    if len(parts) != 3 or not all(p.isdigit() for p in parts) or len(parts[0]) != 4:
-        raise ValueError("Enter the invoice date as a valid date.")
-    try:
-        from datetime import date
-        date(int(parts[0]), int(parts[1]), int(parts[2]))
-    except ValueError:
-        raise ValueError("Enter the invoice date as a valid date.") from None
-    return value
-
-
 def _read_quantities(raw: dict[str, str]) -> dict[str, float]:
-    """{id: kg-text} -> {id: kg} dropping blank/zero boxes; ValueError names nothing
-    but the problem so the message can be shown as is."""
+    """{id: kg-text} -> {id: kg}, dropping blank/zero boxes."""
     out: dict[str, float] = {}
     for key, text in raw.items():
         kg = _number(text, "Kg", MAX_KG)
@@ -341,10 +471,15 @@ def _read_quantities(raw: dict[str, str]) -> dict[str, float]:
     return out
 
 
+def _days_since(date_key: str) -> int:
+    return (parse_date_key(today_key()) - parse_date_key(date_key)).days
+
+
 def create_invoice(conn, user_id, franchise_id, shipment_id, invoice_date, gst, quantities: dict[str, str]) -> str:
-    """quantities: {dishId: kg-text}. Returns the new invoice id (status SHIPPED)."""
+    """quantities: {dishId: kg-text}, dishes from that outlet's own list. Returns the
+    new invoice id (status SHIPPED, payment UNPAID)."""
     ensure_schema(conn)
-    outlet = conn.execute("SELECT * FROM Franchise WHERE id = ? AND active = 1", (franchise_id,)).fetchone()
+    outlet = get_outlet(conn, franchise_id)
     if outlet is None:
         raise ValueError("Choose a franchise outlet.")
     shipment = conn.execute("SELECT * FROM FranchiseShipment WHERE id = ? AND active = 1", (shipment_id,)).fetchone()
@@ -356,12 +491,12 @@ def create_invoice(conn, user_id, franchise_id, shipment_id, invoice_date, gst, 
     if not kgs:
         raise ValueError("Enter the kg for at least one dish.")
 
-    dishes = {d["id"]: d for d in list_dishes(conn)}
+    dishes = {d["id"]: d for d in list_dishes(conn, outlet["id"])}
     lines = []
     for dish_id, kg in kgs.items():
         dish = dishes.get(dish_id)
         if dish is None:
-            raise ValueError("One of the dishes is no longer in the list. Reload the page and try again.")
+            raise ValueError("One of the dishes is not in this outlet's list. Reload the page and try again.")
         lines.append((dish, kg))
     lines.sort(key=lambda pair: (pair[0]["sortOrder"], pair[0]["name"].lower()))
 
@@ -370,11 +505,12 @@ def create_invoice(conn, user_id, franchise_id, shipment_id, invoice_date, gst, 
     invoice_id, now = new_id(), now_db()
     conn.execute(
         "INSERT INTO FranchiseInvoice (id, invoiceNumber, franchiseId, franchiseName, location, ownerName, companyName, "
-        "phone, shipmentId, shipmentName, invoiceDate, gstRate, subtotal, gstAmount, total, status, createdById, "
-        "createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "phone, franchiseGstNumber, supplierGstNumber, shipmentId, shipmentName, invoiceDate, gstRate, subtotal, "
+        "gstAmount, total, status, paymentStatus, createdById, createdAt, updatedAt) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (invoice_id, _next_invoice_number(conn), outlet["id"], outlet["name"], outlet["location"], outlet["ownerName"],
-         outlet["companyName"], outlet["phone"], shipment["id"], shipment["name"], date_key, gst_rate, subtotal,
-         gst_amount, total, STATUS_SHIPPED, user_id, now, now),
+         outlet["companyName"], outlet["phone"], outlet["gstNumber"], get_supplier_gstin(conn), shipment["id"],
+         shipment["name"], date_key, gst_rate, subtotal, gst_amount, total, STATUS_SHIPPED, UNPAID, user_id, now, now),
     )
     for order, ((dish, kg), amount) in enumerate(zip(lines, amounts)):
         conn.execute(
@@ -386,60 +522,111 @@ def create_invoice(conn, user_id, franchise_id, shipment_id, invoice_date, gst, 
     return invoice_id
 
 
+def _with_age(invoice: dict) -> dict:
+    invoice["daysUnpaid"] = _days_since(invoice["invoiceDate"]) if invoice["paymentStatus"] == UNPAID else None
+    return invoice
+
+
 def get_invoice(conn, invoice_id) -> dict | None:
     ensure_schema(conn)
     row = conn.execute("SELECT * FROM FranchiseInvoice WHERE id = ?", (invoice_id,)).fetchone()
     if row is None:
         return None
-    invoice = dict(row)
+    invoice = _with_age(dict(row))
     invoice["lines"] = [dict(r) for r in conn.execute(
         "SELECT * FROM FranchiseInvoiceLine WHERE invoiceId = ? ORDER BY sortOrder, dishName COLLATE NOCASE", (invoice_id,))]
     return invoice
 
 
-def list_invoices(conn, limit: int = 50) -> list[dict]:
+def _window_start(days: int | None) -> str | None:
+    return shift_date_key(today_key(), -days) if days else None
+
+
+def list_invoices(conn, limit: int = 50, days: int | None = None, payment: str | None = None) -> list[dict]:
+    """Newest first. days limits to invoices dated within that many days; payment is
+    'UNPAID' or 'PAID' to filter by payment status."""
     ensure_schema(conn)
-    return [dict(r) for r in conn.execute(
-        "SELECT i.*, (SELECT COUNT(*) FROM FranchiseInvoiceLine l WHERE l.invoiceId = i.id) AS lineCount "
-        "FROM FranchiseInvoice i ORDER BY i.invoiceDate DESC, i.invoiceNumber DESC LIMIT ?", (limit,))]
+    where, params = [], []
+    start = _window_start(days)
+    if start:
+        where.append("i.invoiceDate >= ?")
+        params.append(start)
+    if payment in (UNPAID, PAID):
+        where.append("i.paymentStatus = ?")
+        params.append(payment)
+    sql = ("SELECT i.*, (SELECT COUNT(*) FROM FranchiseInvoiceLine l WHERE l.invoiceId = i.id) AS lineCount "
+           "FROM FranchiseInvoice i" + (" WHERE " + " AND ".join(where) if where else "") +
+           " ORDER BY i.invoiceDate DESC, i.invoiceNumber DESC LIMIT ?")
+    return [_with_age(dict(r)) for r in conn.execute(sql, (*params, limit))]
 
 
-def update_invoice(conn, invoice_id, shipment_id, invoice_date, gst, line_kgs: dict[str, str],
-                   removed_line_ids: set[str], added_kgs: dict[str, str]) -> None:
-    """line_kgs: {lineId: kg-text} for existing lines; a line is dropped when
-    ticked for removal or its kg is blank/0. added_kgs: {dishId: kg-text} for
-    dishes newly added at today's catalogue rate. Applies nothing unless the
-    whole edit is valid and leaves at least one item."""
+def payment_summary(conn, days: int | None = DEFAULT_SUMMARY_DAYS) -> dict:
+    """How many of the invoices dated in the last `days` days are still unpaid
+    (days=None: all time), what is owed, and how long the oldest has waited."""
+    ensure_schema(conn)
+    start = _window_start(days)
+    rows = conn.execute(
+        "SELECT paymentStatus, total, invoiceDate FROM FranchiseInvoice" + (" WHERE invoiceDate >= ?" if start else ""),
+        (start,) if start else (),
+    ).fetchall()
+    unpaid = [r for r in rows if r["paymentStatus"] == UNPAID]
+    return {
+        "days": days, "total": len(rows), "unpaid": len(unpaid), "paid": len(rows) - len(unpaid),
+        "unpaidAmount": _money(sum(r["total"] for r in unpaid)),
+        "oldestUnpaidDays": max((_days_since(r["invoiceDate"]) for r in unpaid), default=None),
+    }
+
+
+def mark_paid(conn, invoice_id, paid_on: str | None = None) -> dict:
+    ensure_schema(conn)
     invoice = get_invoice(conn, invoice_id)
     if invoice is None:
         raise LookupError(invoice_id)
-    shipment = conn.execute("SELECT * FROM FranchiseShipment WHERE id = ? AND active = 1", (shipment_id,)).fetchone()
-    if shipment is None and shipment_id == invoice["shipmentId"]:
-        shipment = conn.execute("SELECT * FROM FranchiseShipment WHERE id = ?", (shipment_id,)).fetchone()
-    if shipment is None:
-        raise ValueError("Choose a shipment.")
-    gst_rate = parse_gst(gst)
-    date_key = _date(invoice_date)
+    conn.execute("UPDATE FranchiseInvoice SET paymentStatus = ?, paidOn = ?, updatedAt = ? WHERE id = ?",
+                 (PAID, _date(paid_on), now_db(), invoice_id))
+    conn.commit()
+    return invoice
 
-    kept: list[tuple[dict, float]] = []
-    for line in invoice["lines"]:
-        if line["id"] in removed_line_ids:
-            continue
-        kg = _number(line_kgs.get(line["id"], ""), f"Kg for {line['dishName']}", MAX_KG)
-        if kg:
-            kept.append((line, kg))
+
+def mark_unpaid(conn, invoice_id) -> dict:
+    ensure_schema(conn)
+    invoice = get_invoice(conn, invoice_id)
+    if invoice is None:
+        raise LookupError(invoice_id)
+    conn.execute("UPDATE FranchiseInvoice SET paymentStatus = ?, paidOn = NULL, updatedAt = ? WHERE id = ?",
+                 (UNPAID, now_db(), invoice_id))
+    conn.commit()
+    return invoice
+
+
+def update_invoice(conn, invoice_id, gst, removed_line_ids: set[str], added_kgs: dict[str, str]) -> None:
+    """Takes items off (removed_line_ids), adds dishes from the outlet's list at
+    today's cost (added_kgs: {dishId: kg-text}) and sets GST. Lines already on the
+    invoice keep their kg and rate. Applies nothing unless the whole edit is valid
+    and leaves at least one item; a paid invoice must be marked unpaid first."""
+    invoice = get_invoice(conn, invoice_id)
+    if invoice is None:
+        raise LookupError(invoice_id)
+    if invoice["paymentStatus"] == PAID:
+        raise ValueError("This invoice is marked paid. Mark it unpaid first if it needs changing.")
+    gst_rate = parse_gst(gst)
+
+    kept = [line for line in invoice["lines"] if line["id"] not in removed_line_ids]
     added = _read_quantities(added_kgs)
-    dishes = {d["id"]: d for d in list_dishes(conn)}
+    dishes = {d["id"]: d for d in list_dishes(conn, invoice["franchiseId"])}
+    on_invoice = {line["dishId"] for line in kept}
     new_lines = []
     for dish_id, kg in added.items():
         dish = dishes.get(dish_id)
         if dish is None:
-            raise ValueError("One of the dishes is no longer in the list. Reload the page and try again.")
+            raise ValueError("One of the dishes is not in this outlet's list. Reload the page and try again.")
+        if dish_id in on_invoice:
+            raise ValueError(f"{dish['name']} is already on this invoice.")
         new_lines.append((dish, kg))
     if not kept and not new_lines:
         raise ValueError("An invoice needs at least one item.")
 
-    rows = [(line["dishId"], line["dishName"], kg, line["ratePerKg"]) for line, kg in kept]
+    rows = [(line["dishId"], line["dishName"], line["qtyKg"], line["ratePerKg"]) for line in kept]
     rows += [(dish["id"], dish["name"], kg, dish["costPerKg"]) for dish, kg in new_lines]
     amounts = [_money(kg * rate) for _, _, kg, rate in rows]
     subtotal, gst_amount, total = _totals(amounts, gst_rate)
@@ -452,8 +639,7 @@ def update_invoice(conn, invoice_id, shipment_id, invoice_date, gst, line_kgs: d
             (new_id(), invoice_id, dish_id, name, kg, rate, amount, order),
         )
     conn.execute(
-        "UPDATE FranchiseInvoice SET shipmentId = ?, shipmentName = ?, invoiceDate = ?, gstRate = ?, subtotal = ?, "
-        "gstAmount = ?, total = ?, updatedAt = ? WHERE id = ?",
-        (shipment["id"], shipment["name"], date_key, gst_rate, subtotal, gst_amount, total, now_db(), invoice_id),
+        "UPDATE FranchiseInvoice SET gstRate = ?, subtotal = ?, gstAmount = ?, total = ?, updatedAt = ? WHERE id = ?",
+        (gst_rate, subtotal, gst_amount, total, now_db(), invoice_id),
     )
     conn.commit()

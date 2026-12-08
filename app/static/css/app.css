@@ -449,3 +449,4 @@ tr:hover td { background: var(--muted); }
   .invoice-sheet.card { box-shadow: none; border: none; padding: 0; }
   body { background: #fff; }
 }
+.text-danger { color: var(--danger); }

@@ -1,12 +1,17 @@
-"""Franchise Transfer: admin setup (outlets, dishes with food cost, shipments),
-the transfer page that prices kg entries and generates a SHIPPED invoice, and
-editing that invoice afterwards."""
+"""Franchise Transfer: admin setup (outlets with GST numbers, each outlet's own
+dishes and food cost, shipments), the transfer page that prices kg entries and
+generates a SHIPPED invoice, the payment status and unpaid summary, and editing
+an invoice by removing or adding items."""
 from __future__ import annotations
 
 import pytest
 
+from app.dates import shift_date_key, today_key
 from app.services import franchise as svc
 from tests.conftest import csrf_token, login, make_user
+
+GSTIN = "33ABCDE1234F1Z5"
+OTHER_GSTIN = "29AAAAA0000A1Z5"
 
 
 def _client(full_app, conn, role="ADMIN", branch_id=None):
@@ -22,17 +27,25 @@ def _post(client, url, **data):
 
 @pytest.fixture()
 def setup_data(full_db_conn):
-    """An outlet, two dishes (cost per kg 200 and 150.5) and two shipments."""
-    outlet = svc.create_outlet(full_db_conn, "Anna Nagar", "Chennai", "Ravi", "Moksha Foods LLP", "9840012345")
-    idli = svc.create_dish(full_db_conn, "Idli Batter", "200")
-    sambar = svc.create_dish(full_db_conn, "Sambar", "150.5")
-    morning = svc.create_shipment(full_db_conn, "Morning Shipment")
-    evening = svc.create_shipment(full_db_conn, "Evening Shipment")
-    return {"outlet": outlet, "idli": idli, "sambar": sambar, "morning": morning, "evening": evening}
+    """Two outlets with their own dish lists: Anna Nagar pays 200/kg for Idli Batter
+    and 150.5 for Sambar; T Nagar pays 180/kg for Idli Batter and has Kesari too."""
+    conn = full_db_conn
+    anna = svc.create_outlet(conn, "Anna Nagar", "Chennai", "Ravi", "Moksha Foods LLP", "9840012345", GSTIN)
+    tnag = svc.create_outlet(conn, "T Nagar", "Chennai South", "Mala", "Mala Foods", "9000000001")
+    d = {
+        "outlet": anna, "tnagar": tnag,
+        "idli": svc.create_dish(conn, anna, "Idli Batter", "200"),
+        "sambar": svc.create_dish(conn, anna, "Sambar", "150.5"),
+        "t_idli": svc.create_dish(conn, tnag, "Idli Batter", "180"),
+        "t_kesari": svc.create_dish(conn, tnag, "Kesari", "300"),
+        "morning": svc.create_shipment(conn, "Morning Shipment"),
+        "evening": svc.create_shipment(conn, "Evening Shipment"),
+    }
+    return d
 
 
-def _transfer(client, d, gst="0", shipment="morning", **kgs):
-    data = {"franchiseId": d["outlet"], "shipmentId": d[shipment], "invoiceDate": "2026-12-08", "gst": gst}
+def _transfer(client, d, gst="0", shipment="morning", outlet="outlet", date="2026-12-08", **kgs):
+    data = {"franchiseId": d[outlet], "shipmentId": d[shipment], "invoiceDate": date, "gst": gst}
     data.update({f"kg_{d[k]}": v for k, v in kgs.items()})
     return _post(client, "/franchise/transfer", **data)
 
@@ -41,20 +54,27 @@ def _invoices(conn):
     return [dict(r) for r in conn.execute("SELECT * FROM FranchiseInvoice ORDER BY invoiceNumber")]
 
 
+def _make_invoice(conn, d, **kw):
+    """Straight through the service, for tests that are about something after the transfer."""
+    kw.setdefault("shipment", "morning")
+    return svc.create_invoice(conn, None, d["outlet"], d[kw.pop("shipment")], kw.pop("date", today_key()),
+                              kw.pop("gst", "0"), {d[k]: v for k, v in kw.items()})
+
+
 class TestAdminSetup:
-    def test_admin_adds_edits_and_removes_an_outlet(self, full_app, full_db_conn):
+    def test_admin_adds_edits_and_removes_an_outlet_with_a_gst_number(self, full_app, full_db_conn):
         client = _client(full_app, full_db_conn)
         html = _post(client, "/admin/franchise/outlets/create", name="T Nagar", location="Chennai", ownerName="Mala",
-                     companyName="Mala Foods", phone="9000000001").get_data(as_text=True)
-        assert "Franchise outlet added" in html and "Mala Foods" in html
+                     companyName="Mala Foods", phone="9000000001", gstNumber=GSTIN.lower()).get_data(as_text=True)
+        assert "Franchise outlet added" in html and "Mala Foods" in html and GSTIN in html
         outlet = dict(full_db_conn.execute("SELECT * FROM Franchise WHERE name = 'T Nagar'").fetchone())
-        assert (outlet["location"], outlet["ownerName"], outlet["companyName"], outlet["phone"]) == (
-            "Chennai", "Mala", "Mala Foods", "9000000001")
+        assert (outlet["location"], outlet["ownerName"], outlet["companyName"], outlet["phone"], outlet["gstNumber"]) == (
+            "Chennai", "Mala", "Mala Foods", "9000000001", GSTIN)
 
         _post(client, f"/admin/franchise/outlets/{outlet['id']}/update", name="T Nagar 2", location="Chennai South",
-              ownerName="Mala K", companyName="Mala Foods", phone="9000000002")
-        row = full_db_conn.execute("SELECT name, location, ownerName, phone FROM Franchise WHERE id = ?", (outlet["id"],)).fetchone()
-        assert tuple(row) == ("T Nagar 2", "Chennai South", "Mala K", "9000000002")
+              ownerName="Mala K", companyName="Mala Foods", phone="9000000002", gstNumber=OTHER_GSTIN)
+        row = full_db_conn.execute("SELECT name, location, ownerName, phone, gstNumber FROM Franchise WHERE id = ?", (outlet["id"],)).fetchone()
+        assert tuple(row) == ("T Nagar 2", "Chennai South", "Mala K", "9000000002", OTHER_GSTIN)
 
         html = _post(client, f"/admin/franchise/outlets/{outlet['id']}/delete").get_data(as_text=True)
         assert "T Nagar 2 removed" in html
@@ -65,60 +85,130 @@ class TestAdminSetup:
         assert "Outlet name is required" in html
         assert svc.list_outlets(full_db_conn) == []
 
-    def test_dish_cost_is_editable_and_validated(self, full_app, full_db_conn):
-        client = _client(full_app, full_db_conn)
-        _post(client, "/admin/franchise/dishes/create", name="Pongal", costPerKg="120")
-        dish = svc.list_dishes(full_db_conn)[0]
-        assert (dish["name"], dish["costPerKg"]) == ("Pongal", 120)
+    @pytest.mark.parametrize("bad", ["12345", "33ABCDE1234F1Z", "33ABCDE1234F1Z55", "XXABCDE1234F1Z5", "33ABCDE1234F1X5"])
+    def test_a_malformed_gst_number_is_refused(self, full_app, full_db_conn, bad):
+        html = _post(_client(full_app, full_db_conn), "/admin/franchise/outlets/create", name="Bad GST",
+                     gstNumber=bad).get_data(as_text=True)
+        assert "15 characters" in html
+        assert svc.list_outlets(full_db_conn) == []
 
-        _post(client, f"/admin/franchise/dishes/{dish['id']}/update", name="Ven Pongal", costPerKg="135.75")
-        dish = svc.list_dishes(full_db_conn)[0]
-        assert (dish["name"], dish["costPerKg"]) == ("Ven Pongal", 135.75)
+    def test_gst_number_is_optional_for_an_outlet(self, full_app, full_db_conn):
+        _post(_client(full_app, full_db_conn), "/admin/franchise/outlets/create", name="No GST Outlet")
+        assert svc.list_outlets(full_db_conn)[0]["gstNumber"] == ""
+
+    def test_your_own_gst_number_is_saved_validated_and_cleared(self, full_app, full_db_conn):
+        client = _client(full_app, full_db_conn)
+        assert "saved" in _post(client, "/admin/franchise/business", gstNumber=GSTIN).get_data(as_text=True)
+        assert svc.get_supplier_gstin(full_db_conn) == GSTIN
+        assert "15 characters" in _post(client, "/admin/franchise/business", gstNumber="nope").get_data(as_text=True)
+        assert svc.get_supplier_gstin(full_db_conn) == GSTIN
+        assert "cleared" in _post(client, "/admin/franchise/business", gstNumber="").get_data(as_text=True)
+        assert svc.get_supplier_gstin(full_db_conn) == ""
+
+    def test_each_outlet_has_its_own_dishes_and_costs(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        assert [(x["name"], x["costPerKg"]) for x in svc.list_dishes(full_db_conn, d["outlet"])] == [
+            ("Idli Batter", 200), ("Sambar", 150.5)]
+        assert [(x["name"], x["costPerKg"]) for x in svc.list_dishes(full_db_conn, d["tnagar"])] == [
+            ("Idli Batter", 180), ("Kesari", 300)]
+
+    def test_dish_cost_is_editable_per_outlet_and_validated(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        client = _client(full_app, full_db_conn)
+        _post(client, f"/admin/franchise/dishes/{d['t_idli']}/update", franchiseId=d["tnagar"], name="Idli Batter", costPerKg="195.75")
+        assert svc.list_dishes(full_db_conn, d["tnagar"])[0]["costPerKg"] == 195.75
+        assert svc.list_dishes(full_db_conn, d["outlet"])[0]["costPerKg"] == 200  # the other outlet is untouched
 
         for bad in ("", "abc", "-5", "nan"):
-            html = _post(client, f"/admin/franchise/dishes/{dish['id']}/update", name="Ven Pongal", costPerKg=bad).get_data(as_text=True)
+            html = _post(client, f"/admin/franchise/dishes/{d['t_idli']}/update", franchiseId=d["tnagar"],
+                         name="Idli Batter", costPerKg=bad).get_data(as_text=True)
             assert "Food cost per kg" in html
-        assert svc.list_dishes(full_db_conn)[0]["costPerKg"] == 135.75
+        assert svc.list_dishes(full_db_conn, d["tnagar"])[0]["costPerKg"] == 195.75
 
-    def test_duplicate_dish_and_shipment_names_are_refused(self, full_app, full_db_conn):
-        client = _client(full_app, full_db_conn)
-        _post(client, "/admin/franchise/dishes/create", name="Pongal", costPerKg="100")
-        assert "already in the list" in _post(client, "/admin/franchise/dishes/create", name="pongal", costPerKg="90").get_data(as_text=True)
-        _post(client, "/admin/franchise/shipments/create", name="Morning Shipment")
-        assert "already exists" in _post(client, "/admin/franchise/shipments/create", name="MORNING shipment").get_data(as_text=True)
-        assert len(svc.list_dishes(full_db_conn)) == 1 and len(svc.list_shipments(full_db_conn)) == 1
+    def test_dish_is_added_to_the_chosen_outlet_only(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        _post(_client(full_app, full_db_conn), "/admin/franchise/dishes/create", franchiseId=d["outlet"], name="Pongal", costPerKg="120")
+        assert "Pongal" in [x["name"] for x in svc.list_dishes(full_db_conn, d["outlet"])]
+        assert "Pongal" not in [x["name"] for x in svc.list_dishes(full_db_conn, d["tnagar"])]
+
+    def test_dish_needs_an_outlet(self, full_app, full_db_conn):
+        html = _post(_client(full_app, full_db_conn), "/admin/franchise/dishes/create", franchiseId="", name="Pongal",
+                     costPerKg="1").get_data(as_text=True)
+        assert "Choose a franchise outlet" in html
+
+    def test_the_same_dish_name_can_exist_for_two_outlets_but_not_twice_for_one(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        html = _post(_client(full_app, full_db_conn), "/admin/franchise/dishes/create", franchiseId=d["outlet"],
+                     name="idli batter", costPerKg="90").get_data(as_text=True)
+        assert "already in this outlet" in html
+        assert len(svc.list_dishes(full_db_conn, d["outlet"])) == 2
+
+    def test_a_new_outlet_can_start_with_another_outlets_dishes_and_costs(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        _post(_client(full_app, full_db_conn), "/admin/franchise/outlets/create", name="Adyar", copyDishesFrom=d["outlet"])
+        adyar = [o for o in svc.list_outlets(full_db_conn) if o["name"] == "Adyar"][0]
+        assert [(x["name"], x["costPerKg"]) for x in svc.list_dishes(full_db_conn, adyar["id"])] == [
+            ("Idli Batter", 200), ("Sambar", 150.5)]
+        # copies, not links: changing one outlet's cost leaves the other alone
+        svc.update_dish(full_db_conn, svc.list_dishes(full_db_conn, adyar["id"])[0]["id"], "Idli Batter", "210")
+        assert svc.list_dishes(full_db_conn, d["outlet"])[0]["costPerKg"] == 200
+
+    def test_copy_dishes_into_an_existing_outlet_skips_names_it_has(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        html = _post(_client(full_app, full_db_conn), f"/admin/franchise/outlets/{d['tnagar']}/copy-dishes",
+                     sourceId=d["outlet"]).get_data(as_text=True)
+        assert "Copied 1 dish" in html  # Sambar; T Nagar already has Idli Batter at its own cost
+        costs = {x["name"]: x["costPerKg"] for x in svc.list_dishes(full_db_conn, d["tnagar"])}
+        assert costs == {"Idli Batter": 180, "Kesari": 300, "Sambar": 150.5}
 
     def test_shipments_can_be_added_renamed_and_removed(self, full_app, full_db_conn):
         client = _client(full_app, full_db_conn)
         _post(client, "/admin/franchise/shipments/create", name="Morning Shipment")
         _post(client, "/admin/franchise/shipments/create", name="Evening Shipment")
         assert [s["name"] for s in svc.list_shipments(full_db_conn)] == ["Morning Shipment", "Evening Shipment"]
+        assert "already exists" in _post(client, "/admin/franchise/shipments/create", name="MORNING shipment").get_data(as_text=True)
         first = svc.list_shipments(full_db_conn)[0]
         _post(client, f"/admin/franchise/shipments/{first['id']}/update", name="Early Morning")
         _post(client, f"/admin/franchise/shipments/{first['id']}/delete")
         assert [s["name"] for s in svc.list_shipments(full_db_conn)] == ["Evening Shipment"]
 
     def test_setup_page_lists_what_was_configured(self, full_app, full_db_conn, setup_data):
-        html = _client(full_app, full_db_conn).get("/admin/franchise").get_data(as_text=True)
-        for text in ("Anna Nagar", "Moksha Foods LLP", "Idli Batter", "150.50", "Morning Shipment", "Evening Shipment"):
+        client = _client(full_app, full_db_conn)
+        html = client.get(f"/admin/franchise?outletId={setup_data['outlet']}").get_data(as_text=True)
+        for text in ("Anna Nagar", "Moksha Foods LLP", GSTIN, "Idli Batter", "150.50", "Morning Shipment", "Evening Shipment"):
             assert text in html
+        assert "Kesari" not in html  # that dish belongs to the other outlet
+        assert "Kesari" in client.get(f"/admin/franchise?outletId={setup_data['tnagar']}").get_data(as_text=True)
 
     def test_hub_links_to_franchise_setup(self, full_app, full_db_conn):
         assert "/admin/franchise" in _client(full_app, full_db_conn).get("/admin").get_data(as_text=True)
 
-    def test_only_admin_reaches_setup(self, full_app, full_db_conn, branch_id):
+    def test_only_admin_reaches_setup(self, full_app, full_db_conn, branch_id, setup_data):
         manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
         assert manager.get("/admin/franchise").status_code == 302
-        _post(manager, "/admin/franchise/dishes/create", name="Sneaky", costPerKg="1")
-        assert svc.list_dishes(full_db_conn) == []
+        _post(manager, "/admin/franchise/dishes/create", franchiseId=setup_data["outlet"], name="Sneaky", costPerKg="1")
+        assert "Sneaky" not in [x["name"] for x in svc.list_dishes(full_db_conn, setup_data["outlet"])]
 
 
 class TestTransferPage:
-    def test_lists_the_configured_dishes_shipments_gst_choices_and_outlets(self, full_app, full_db_conn, setup_data):
-        html = _client(full_app, full_db_conn).get("/franchise").get_data(as_text=True)
+    def test_choosing_an_outlet_shows_that_outlets_dishes_and_costs(self, full_app, full_db_conn, setup_data):
+        client = _client(full_app, full_db_conn)
+        html = client.get(f"/franchise?franchiseId={setup_data['outlet']}").get_data(as_text=True)
         for text in ("Idli Batter", "Sambar", "Morning Shipment", "Evening Shipment", "Anna Nagar",
                      "No GST", "5%", "18%", "Transfer &amp; Generate Invoice", "200.00", "150.50"):
             assert text in html
+        assert "Kesari" not in html and "180.00" not in html
+        html = client.get(f"/franchise?franchiseId={setup_data['tnagar']}").get_data(as_text=True)
+        assert "Kesari" in html and "180.00" in html and "Sambar" not in html
+
+    def test_no_dishes_are_shown_until_an_outlet_is_chosen(self, full_app, full_db_conn, setup_data):
+        html = _client(full_app, full_db_conn).get("/franchise").get_data(as_text=True)
+        assert "Choose an outlet" in html and "Transfer &amp; Generate Invoice" not in html and "Idli Batter" not in html
+
+    def test_an_outlet_without_dishes_points_to_setup(self, full_app, full_db_conn, setup_data):
+        empty = svc.create_outlet(full_db_conn, "Empty Outlet", "", "", "", "")
+        html = _client(full_app, full_db_conn).get(f"/franchise?franchiseId={empty}").get_data(as_text=True)
+        assert "has no dishes set up yet" in html and "Transfer &amp; Generate Invoice" not in html
 
     def test_asks_for_setup_when_nothing_is_configured(self, full_app, full_db_conn):
         html = _client(full_app, full_db_conn).get("/franchise").get_data(as_text=True)
@@ -135,24 +225,33 @@ class TestTransferPage:
 
 
 class TestGenerateInvoice:
-    def test_prices_the_kg_from_the_setup_and_marks_it_shipped(self, full_app, full_db_conn, setup_data):
+    def test_prices_the_kg_from_the_outlets_own_cost_and_marks_it_shipped_unpaid(self, full_app, full_db_conn, setup_data):
         client = _client(full_app, full_db_conn)
         html = _transfer(client, setup_data, idli="2.5", sambar="4").get_data(as_text=True)
-        assert "Invoice INV-0001 generated and marked Shipped" in html
+        assert "Invoice INV-0001 generated: Shipped, Unpaid" in html
         (inv,) = _invoices(full_db_conn)
-        assert inv["status"] == "SHIPPED" and inv["invoiceNumber"] == "INV-0001"
-        assert inv["franchiseName"] == "Anna Nagar" and inv["shipmentName"] == "Morning Shipment"
-        assert inv["subtotal"] == 500 + 602 and inv["gstAmount"] == 0 and inv["total"] == 1102
+        assert (inv["status"], inv["paymentStatus"], inv["paidOn"]) == ("SHIPPED", "UNPAID", None)
+        assert inv["invoiceNumber"] == "INV-0001" and inv["franchiseName"] == "Anna Nagar"
+        assert inv["shipmentName"] == "Morning Shipment"
+        assert (inv["subtotal"], inv["gstAmount"], inv["total"]) == (1102, 0, 1102)
         lines = svc.get_invoice(full_db_conn, inv["id"])["lines"]
         assert [(l["dishName"], l["qtyKg"], l["ratePerKg"], l["amount"]) for l in lines] == [
             ("Idli Batter", 2.5, 200, 500), ("Sambar", 4, 150.5, 602)]
+
+    def test_another_outlet_is_charged_its_own_rate_for_the_same_dish(self, full_app, full_db_conn, setup_data):
+        _transfer(_client(full_app, full_db_conn), setup_data, outlet="tnagar", t_idli="10")
+        (inv,) = _invoices(full_db_conn)
+        assert inv["franchiseName"] == "T Nagar" and inv["total"] == 1800
+
+    def test_a_dish_from_another_outlets_list_is_refused(self, full_app, full_db_conn, setup_data):
+        html = _transfer(_client(full_app, full_db_conn), setup_data, t_kesari="1").get_data(as_text=True)  # sent to Anna Nagar
+        assert "not in this outlet" in html and _invoices(full_db_conn) == []
 
     @pytest.mark.parametrize("gst,expected_gst", [("0", 0), ("5", 55.1), ("18", 198.36)])
     def test_gst_choices(self, full_app, full_db_conn, setup_data, gst, expected_gst):
         _transfer(_client(full_app, full_db_conn), setup_data, gst=gst, idli="2.5", sambar="4")
         (inv,) = _invoices(full_db_conn)
-        assert inv["gstRate"] == int(gst)
-        assert inv["gstAmount"] == expected_gst
+        assert inv["gstRate"] == int(gst) and inv["gstAmount"] == expected_gst
         assert inv["total"] == round(1102 + expected_gst, 2)
 
     def test_evening_shipment_is_recorded_and_numbers_count_up(self, full_app, full_db_conn, setup_data):
@@ -190,113 +289,248 @@ class TestGenerateInvoice:
             assert message in html
         assert _invoices(full_db_conn) == []
 
-    def test_invoice_page_shows_outlet_details_lines_gst_and_total(self, full_app, full_db_conn, setup_data):
+    def test_invoice_page_shows_both_gst_numbers_outlet_details_lines_and_total(self, full_app, full_db_conn, setup_data):
+        svc.set_supplier_gstin(full_db_conn, OTHER_GSTIN)
         client = _client(full_app, full_db_conn)
         html = _transfer(client, setup_data, gst="5", idli="2.5", sambar="4").get_data(as_text=True)
-        for text in ("INV-0001", "Shipped", "Anna Nagar", "Moksha Foods LLP", "Chennai", "Ravi", "9840012345",
-                     "Idli Batter", "Sambar", "500.00", "602.00", "1,102.00", "55.10", "1,157.10", "Morning Shipment"):
+        for text in ("INV-0001", "Shipped", "Unpaid", "Anna Nagar", "Moksha Foods LLP", "Chennai", "Ravi", "9840012345",
+                     f"GST No: {GSTIN}", f"GST No: {OTHER_GSTIN}", "Idli Batter", "Sambar", "500.00", "602.00",
+                     "1,102.00", "55.10", "1,157.10", "Morning Shipment"):
             assert text in html
 
-    def test_rate_changes_later_do_not_rewrite_an_existing_invoice(self, full_app, full_db_conn, setup_data):
-        client = _client(full_app, full_db_conn)
-        _transfer(client, setup_data, idli="2")
-        svc.update_dish(full_db_conn, setup_data["idli"], "Idli Batter", "999")
-        svc.update_outlet(full_db_conn, setup_data["outlet"], "Renamed", "", "", "", "")
+    def test_later_setup_changes_do_not_rewrite_an_existing_invoice(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        svc.set_supplier_gstin(full_db_conn, GSTIN)
+        _transfer(_client(full_app, full_db_conn), d, idli="2")
+        svc.update_dish(full_db_conn, d["idli"], "Idli Batter", "999")
+        svc.update_outlet(full_db_conn, d["outlet"], "Renamed", "", "", "", "", OTHER_GSTIN)
+        svc.set_supplier_gstin(full_db_conn, OTHER_GSTIN)
         (inv,) = _invoices(full_db_conn)
         assert inv["total"] == 400 and inv["franchiseName"] == "Anna Nagar"
+        assert (inv["franchiseGstNumber"], inv["supplierGstNumber"]) == (GSTIN, GSTIN)
         assert svc.get_invoice(full_db_conn, inv["id"])["lines"][0]["ratePerKg"] == 200
 
 
-class TestEditInvoice:
-    def test_edit_page_shows_the_lines_and_dishes_that_can_be_added(self, full_app, full_db_conn, setup_data):
+class TestPayment:
+    def test_mark_paid_records_the_date_and_unpaid_undoes_it(self, full_app, full_db_conn, setup_data):
         client = _client(full_app, full_db_conn)
-        _transfer(client, setup_data, idli="2")
-        inv_id = _invoices(full_db_conn)[0]["id"]
-        html = client.get(f"/franchise/invoices/{inv_id}/edit").get_data(as_text=True)
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="2")
+        html = _post(client, f"/franchise/invoices/{inv_id}/paid", paidOn="2026-12-10").get_data(as_text=True)
+        assert "marked paid" in html and "Payment received on 2026-12-10" in html
+        row = full_db_conn.execute("SELECT paymentStatus, paidOn FROM FranchiseInvoice WHERE id = ?", (inv_id,)).fetchone()
+        assert tuple(row) == ("PAID", "2026-12-10")
+
+        html = _post(client, f"/franchise/invoices/{inv_id}/unpaid").get_data(as_text=True)
+        assert "marked unpaid" in html and "Waiting for payment" in html
+        row = full_db_conn.execute("SELECT paymentStatus, paidOn FROM FranchiseInvoice WHERE id = ?", (inv_id,)).fetchone()
+        assert tuple(row) == ("UNPAID", None)
+
+    def test_paid_on_defaults_to_today_and_a_bad_date_is_refused(self, full_app, full_db_conn, setup_data):
+        client = _client(full_app, full_db_conn)
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="2")
+        assert "valid date" in _post(client, f"/franchise/invoices/{inv_id}/paid", paidOn="31-02-2026").get_data(as_text=True)
+        assert svc.get_invoice(full_db_conn, inv_id)["paymentStatus"] == "UNPAID"
+        _post(client, f"/franchise/invoices/{inv_id}/paid", paidOn="")
+        assert svc.get_invoice(full_db_conn, inv_id)["paidOn"] == today_key()
+
+    def test_unknown_invoice_is_a_404(self, full_app, full_db_conn):
+        client = _client(full_app, full_db_conn)
+        assert client.post("/franchise/invoices/nope/paid", data={"_csrf_token": csrf_token(client)}).status_code == 404
+        assert client.post("/franchise/invoices/nope/unpaid", data={"_csrf_token": csrf_token(client)}).status_code == 404
+
+    def test_the_invoice_shows_how_many_days_it_has_been_unpaid(self, full_app, full_db_conn, setup_data):
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="2", date=shift_date_key(today_key(), -5))
+        html = _client(full_app, full_db_conn).get(f"/franchise/invoices/{inv_id}").get_data(as_text=True)
+        assert "5 days since the invoice date" in html and "Mark as paid" in html
+
+    def test_summary_counts_unpaid_of_total_within_the_window(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        today = today_key()
+        _make_invoice(full_db_conn, d, idli="1", date=shift_date_key(today, -2))              # 200, unpaid
+        paid = _make_invoice(full_db_conn, d, idli="2", date=shift_date_key(today, -3))       # 400, paid
+        _make_invoice(full_db_conn, d, idli="3", date=shift_date_key(today, -10))             # 600, unpaid, oldest in 30d
+        _make_invoice(full_db_conn, d, idli="4", date=shift_date_key(today, -45))             # 800, unpaid, outside 30d
+        svc.mark_paid(full_db_conn, paid, today)
+
+        s30 = svc.payment_summary(full_db_conn, 30)
+        assert (s30["total"], s30["unpaid"], s30["paid"], s30["unpaidAmount"], s30["oldestUnpaidDays"]) == (3, 2, 1, 800, 10)
+        s7 = svc.payment_summary(full_db_conn, 7)
+        assert (s7["total"], s7["unpaid"], s7["unpaidAmount"], s7["oldestUnpaidDays"]) == (2, 1, 200, 2)
+        sall = svc.payment_summary(full_db_conn, None)
+        assert (sall["total"], sall["unpaid"], sall["unpaidAmount"], sall["oldestUnpaidDays"]) == (4, 3, 1600, 45)
+
+    def test_summary_with_nothing_unpaid_or_no_invoices(self, full_db_conn, setup_data):
+        empty = svc.payment_summary(full_db_conn, 30)
+        assert (empty["total"], empty["unpaid"], empty["oldestUnpaidDays"]) == (0, 0, None)
+        inv = _make_invoice(full_db_conn, setup_data, idli="1")
+        svc.mark_paid(full_db_conn, inv)
+        done = svc.payment_summary(full_db_conn, 30)
+        assert (done["total"], done["unpaid"], done["oldestUnpaidDays"]) == (1, 0, None)
+
+    def test_page_shows_the_summary_and_the_look_back_choice(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        today = today_key()
+        _make_invoice(full_db_conn, d, idli="1", date=shift_date_key(today, -2))
+        _make_invoice(full_db_conn, d, idli="3", date=shift_date_key(today, -10))
+        client = _client(full_app, full_db_conn)
+
+        def page(url):
+            return " ".join(client.get(url).get_data(as_text=True).split())  # the browser collapses whitespace too
+
+        html = page("/franchise")
+        assert "2 unpaid</strong> of 2 invoices in the last 30 days" in html
+        assert "800.00 waiting to be received" in html and "oldest unpaid for 10 days" in html
+        assert "of 1 invoice in the last 7 days" in page("/franchise?days=7")
+        assert "of 2 invoices in total" in page("/franchise?days=all")
+        assert "in the last 30 days" in page("/franchise?days=bogus")
+
+    def test_list_shows_payment_status_and_filters(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        a = _make_invoice(full_db_conn, d, idli="1", date=shift_date_key(today_key(), -4))
+        b = _make_invoice(full_db_conn, d, idli="2")
+        svc.mark_paid(full_db_conn, b, today_key())
+        client = _client(full_app, full_db_conn)
+        html = client.get("/franchise").get_data(as_text=True)
+        assert "Unpaid &middot; 4d" in html and f"Paid {today_key()}" in html
+        only_unpaid = client.get("/franchise?payment=UNPAID").get_data(as_text=True)
+        assert f"/franchise/invoices/{a}" in only_unpaid and f"/franchise/invoices/{b}" not in only_unpaid
+        only_paid = client.get("/franchise?payment=PAID").get_data(as_text=True)
+        assert f"/franchise/invoices/{b}" in only_paid and f"/franchise/invoices/{a}" not in only_paid
+
+
+class TestEditInvoice:
+    def _line(self, conn, inv_id, name):
+        return [l for l in svc.get_invoice(conn, inv_id)["lines"] if l["dishName"] == name][0]
+
+    def test_edit_page_shows_lines_to_remove_and_other_dishes_of_the_same_outlet_to_add(self, full_app, full_db_conn, setup_data):
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="2")
+        html = _client(full_app, full_db_conn).get(f"/franchise/invoices/{inv_id}/edit").get_data(as_text=True)
         assert "Idli Batter" in html and "Remove" in html and "Sambar" in html and "add" in html
+        assert "Kesari" not in html  # belongs to the other outlet
+
+    def test_quantity_and_rate_of_existing_lines_cannot_be_edited(self, full_app, full_db_conn, setup_data):
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="2")
+        html = _client(full_app, full_db_conn).get(f"/franchise/invoices/{inv_id}/edit").get_data(as_text=True)
+        line = self._line(full_db_conn, inv_id, "Idli Batter")
+        assert f'name="kg_{line["id"]}"' not in html
 
     def test_remove_an_item_and_totals_follow(self, full_app, full_db_conn, setup_data):
         client = _client(full_app, full_db_conn)
-        _transfer(client, setup_data, gst="5", idli="2.5", sambar="4")
-        inv_id = _invoices(full_db_conn)[0]["id"]
-        sambar_line = [l for l in svc.get_invoice(full_db_conn, inv_id)["lines"] if l["dishName"] == "Sambar"][0]
-        idli_line = [l for l in svc.get_invoice(full_db_conn, inv_id)["lines"] if l["dishName"] == "Idli Batter"][0]
-        html = _post(client, f"/franchise/invoices/{inv_id}/edit", shipmentId=setup_data["morning"],
-                     invoiceDate="2026-12-08", gst="5", **{f"kg_{idli_line['id']}": "2.5", f"kg_{sambar_line['id']}": "4",
-                                                          f"remove_{sambar_line['id']}": "on"}).get_data(as_text=True)
+        inv_id = _make_invoice(full_db_conn, setup_data, gst="5", idli="2.5", sambar="4")
+        sambar = self._line(full_db_conn, inv_id, "Sambar")
+        html = _post(client, f"/franchise/invoices/{inv_id}/edit", gst="5", **{f"remove_{sambar['id']}": "on"}).get_data(as_text=True)
         assert "updated" in html
         inv = svc.get_invoice(full_db_conn, inv_id)
         assert [l["dishName"] for l in inv["lines"]] == ["Idli Batter"]
         assert (inv["subtotal"], inv["gstAmount"], inv["total"]) == (500, 25, 525)
-        assert inv["status"] == "SHIPPED"
+        assert (inv["status"], inv["paymentStatus"]) == ("SHIPPED", "UNPAID")
 
-    def test_change_quantity_gst_shipment_and_keep_the_old_rate(self, full_app, full_db_conn, setup_data):
+    def test_add_a_dish_at_todays_cost_and_old_lines_keep_their_rate(self, full_app, full_db_conn, setup_data):
+        d = setup_data
         client = _client(full_app, full_db_conn)
-        _transfer(client, setup_data, idli="2")
-        inv_id = _invoices(full_db_conn)[0]["id"]
-        line = svc.get_invoice(full_db_conn, inv_id)["lines"][0]
-        svc.update_dish(full_db_conn, setup_data["idli"], "Idli Batter", "999")
-        _post(client, f"/franchise/invoices/{inv_id}/edit", shipmentId=setup_data["evening"], invoiceDate="2026-12-09",
-              gst="18", **{f"kg_{line['id']}": "5"})
+        inv_id = _make_invoice(full_db_conn, d, idli="2")
+        svc.update_dish(full_db_conn, d["idli"], "Idli Batter", "999")
+        svc.update_dish(full_db_conn, d["sambar"], "Sambar", "160")
+        _post(client, f"/franchise/invoices/{inv_id}/edit", gst="0", **{f"add_{d['sambar']}": "2"})
         inv = svc.get_invoice(full_db_conn, inv_id)
-        assert (inv["shipmentName"], inv["invoiceDate"], inv["gstRate"]) == ("Evening Shipment", "2026-12-09", 18)
-        assert inv["lines"][0]["qtyKg"] == 5 and inv["lines"][0]["ratePerKg"] == 200
-        assert (inv["subtotal"], inv["gstAmount"], inv["total"]) == (1000, 180, 1180)
+        rates = {l["dishName"]: (l["qtyKg"], l["ratePerKg"]) for l in inv["lines"]}
+        assert rates == {"Idli Batter": (2, 200), "Sambar": (2, 160)}
+        assert inv["total"] == 400 + 320
 
-    def test_add_a_dish_at_todays_cost(self, full_app, full_db_conn, setup_data):
+    def test_gst_can_be_changed_while_editing(self, full_app, full_db_conn, setup_data):
         client = _client(full_app, full_db_conn)
-        _transfer(client, setup_data, idli="2")
-        inv_id = _invoices(full_db_conn)[0]["id"]
-        line = svc.get_invoice(full_db_conn, inv_id)["lines"][0]
-        _post(client, f"/franchise/invoices/{inv_id}/edit", shipmentId=setup_data["morning"], invoiceDate="2026-12-08",
-              gst="0", **{f"kg_{line['id']}": "2", f"add_{setup_data['sambar']}": "2"})
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="5")
+        _post(client, f"/franchise/invoices/{inv_id}/edit", gst="18")
         inv = svc.get_invoice(full_db_conn, inv_id)
-        assert sorted(l["dishName"] for l in inv["lines"]) == ["Idli Batter", "Sambar"]
-        assert inv["total"] == 400 + 301
+        assert (inv["gstRate"], inv["gstAmount"], inv["total"]) == (18, 180, 1180)
 
-    def test_blank_kg_also_drops_a_line(self, full_app, full_db_conn, setup_data):
+    def test_shipment_and_date_cannot_be_changed(self, full_app, full_db_conn, setup_data):
+        d = setup_data
         client = _client(full_app, full_db_conn)
-        _transfer(client, setup_data, idli="2", sambar="1")
-        inv_id = _invoices(full_db_conn)[0]["id"]
-        lines = {l["dishName"]: l for l in svc.get_invoice(full_db_conn, inv_id)["lines"]}
-        _post(client, f"/franchise/invoices/{inv_id}/edit", shipmentId=setup_data["morning"], invoiceDate="2026-12-08",
-              gst="0", **{f"kg_{lines['Idli Batter']['id']}": "", f"kg_{lines['Sambar']['id']}": "1"})
-        assert [l["dishName"] for l in svc.get_invoice(full_db_conn, inv_id)["lines"]] == ["Sambar"]
+        inv_id = _make_invoice(full_db_conn, d, idli="2", date="2026-12-08")
+        _post(client, f"/franchise/invoices/{inv_id}/edit", gst="0", shipmentId=d["evening"], invoiceDate="2026-12-20")
+        inv = svc.get_invoice(full_db_conn, inv_id)
+        assert (inv["shipmentName"], inv["invoiceDate"]) == ("Morning Shipment", "2026-12-08")
 
     def test_cannot_remove_every_item_and_nothing_changes(self, full_app, full_db_conn, setup_data):
-        client = _client(full_app, full_db_conn)
-        _transfer(client, setup_data, idli="2")
-        inv_id = _invoices(full_db_conn)[0]["id"]
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="2")
         line = svc.get_invoice(full_db_conn, inv_id)["lines"][0]
-        html = _post(client, f"/franchise/invoices/{inv_id}/edit", shipmentId=setup_data["morning"],
-                     invoiceDate="2026-12-08", gst="0", **{f"kg_{line['id']}": "2", f"remove_{line['id']}": "on"}).get_data(as_text=True)
+        html = _post(_client(full_app, full_db_conn), f"/franchise/invoices/{inv_id}/edit", gst="0",
+                     **{f"remove_{line['id']}": "on"}).get_data(as_text=True)
         assert "at least one item" in html
         assert len(svc.get_invoice(full_db_conn, inv_id)["lines"]) == 1
 
-    def test_bad_values_leave_the_invoice_untouched(self, full_app, full_db_conn, setup_data):
-        client = _client(full_app, full_db_conn)
-        _transfer(client, setup_data, idli="2")
-        inv_id = _invoices(full_db_conn)[0]["id"]
+    def test_removing_one_item_and_adding_another_in_one_go(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        inv_id = _make_invoice(full_db_conn, d, idli="2")
         line = svc.get_invoice(full_db_conn, inv_id)["lines"][0]
-        for gst, kg in (("7", "2"), ("0", "abc"), ("0", "-1")):
-            _post(client, f"/franchise/invoices/{inv_id}/edit", shipmentId=setup_data["morning"],
-                  invoiceDate="2026-12-08", gst=gst, **{f"kg_{line['id']}": kg})
+        _post(_client(full_app, full_db_conn), f"/franchise/invoices/{inv_id}/edit", gst="0",
+              **{f"remove_{line['id']}": "on", f"add_{d['sambar']}": "4"})
+        assert [(l["dishName"], l["qtyKg"]) for l in svc.get_invoice(full_db_conn, inv_id)["lines"]] == [("Sambar", 4)]
+
+    def test_bad_values_leave_the_invoice_untouched(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        client = _client(full_app, full_db_conn)
+        inv_id = _make_invoice(full_db_conn, d, idli="2")
+        for fields in ({"gst": "7"}, {"gst": "0", f"add_{d['sambar']}": "abc"}, {"gst": "0", f"add_{d['sambar']}": "-1"},
+                       {"gst": "0", f"add_{d['t_kesari']}": "1"}, {"gst": "0", f"add_{d['idli']}": "1"}):
+            _post(client, f"/franchise/invoices/{inv_id}/edit", **fields)
         inv = svc.get_invoice(full_db_conn, inv_id)
-        assert (inv["total"], inv["gstRate"], inv["lines"][0]["qtyKg"]) == (400, 0, 2)
+        assert (inv["total"], inv["gstRate"], len(inv["lines"])) == (400, 0, 1)
+
+    def test_a_paid_invoice_cannot_be_edited_until_marked_unpaid(self, full_app, full_db_conn, setup_data):
+        d = setup_data
+        client = _client(full_app, full_db_conn)
+        inv_id = _make_invoice(full_db_conn, d, idli="2")
+        svc.mark_paid(full_db_conn, inv_id)
+        assert "can't be changed" in client.get(f"/franchise/invoices/{inv_id}/edit").get_data(as_text=True)
+        html = _post(client, f"/franchise/invoices/{inv_id}/edit", gst="0", **{f"add_{d['sambar']}": "1"}).get_data(as_text=True)
+        assert "marked paid" in html and len(svc.get_invoice(full_db_conn, inv_id)["lines"]) == 1
+        svc.mark_unpaid(full_db_conn, inv_id)
+        _post(client, f"/franchise/invoices/{inv_id}/edit", gst="0", **{f"add_{d['sambar']}": "1"})
+        assert len(svc.get_invoice(full_db_conn, inv_id)["lines"]) == 2
 
     def test_unknown_invoice_is_a_404(self, full_app, full_db_conn):
         client = _client(full_app, full_db_conn)
         assert client.get("/franchise/invoices/nope").status_code == 404
         assert client.get("/franchise/invoices/nope/edit").status_code == 404
 
-    def test_edit_still_works_after_the_shipment_is_removed_from_setup(self, full_app, full_db_conn, setup_data):
-        client = _client(full_app, full_db_conn)
-        _transfer(client, setup_data, shipment="evening", idli="2")
-        inv_id = _invoices(full_db_conn)[0]["id"]
-        svc.remove_shipment(full_db_conn, setup_data["evening"])
-        line = svc.get_invoice(full_db_conn, inv_id)["lines"][0]
-        assert client.get(f"/franchise/invoices/{inv_id}/edit").status_code == 200
-        _post(client, f"/franchise/invoices/{inv_id}/edit", shipmentId=setup_data["evening"], invoiceDate="2026-12-08",
-              gst="0", **{f"kg_{line['id']}": "3"})
-        assert svc.get_invoice(full_db_conn, inv_id)["lines"][0]["qtyKg"] == 3
 
+class TestUpgradeFromTheFirstRelease:
+    """Tables made by the first version (one shared dish list, no GST numbers or
+    payment status) are brought up to date in place on first use."""
+
+    def test_old_tables_gain_the_new_columns_and_shared_dishes_are_given_to_each_outlet(self, full_db_conn):
+        conn = full_db_conn
+        for table in ("FranchiseInvoiceLine", "FranchiseInvoice", "FranchiseDish", "FranchiseShipment", "Franchise"):
+            conn.execute(f"DROP TABLE IF EXISTS {table}")
+        conn.executescript("""
+            CREATE TABLE Franchise (id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
+              ownerName TEXT NOT NULL DEFAULT '', companyName TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+              active INTEGER NOT NULL DEFAULT 1, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
+            CREATE TABLE FranchiseDish (id TEXT PRIMARY KEY, name TEXT NOT NULL, costPerKg REAL NOT NULL DEFAULT 0,
+              sortOrder INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
+            CREATE TABLE FranchiseShipment (id TEXT PRIMARY KEY, name TEXT NOT NULL, sortOrder INTEGER NOT NULL DEFAULT 0,
+              active INTEGER NOT NULL DEFAULT 1, createdAt TEXT NOT NULL);
+            CREATE TABLE FranchiseInvoice (id TEXT PRIMARY KEY, invoiceNumber TEXT NOT NULL UNIQUE, franchiseId TEXT,
+              franchiseName TEXT NOT NULL, location TEXT NOT NULL DEFAULT '', ownerName TEXT NOT NULL DEFAULT '',
+              companyName TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', shipmentId TEXT, shipmentName TEXT NOT NULL,
+              invoiceDate TEXT NOT NULL, gstRate REAL NOT NULL DEFAULT 0, subtotal REAL NOT NULL DEFAULT 0,
+              gstAmount REAL NOT NULL DEFAULT 0, total REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'SHIPPED',
+              createdById TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
+            CREATE TABLE FranchiseInvoiceLine (id TEXT PRIMARY KEY, invoiceId TEXT NOT NULL, dishId TEXT, dishName TEXT NOT NULL,
+              qtyKg REAL NOT NULL, ratePerKg REAL NOT NULL, amount REAL NOT NULL, sortOrder INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO Franchise VALUES ('o1', 'Old One', '', '', '', '', 1, 'x', 'x'), ('o2', 'Old Two', '', '', '', '', 1, 'x', 'x');
+            INSERT INTO FranchiseDish VALUES ('d1', 'Pongal', 120, 0, 1, 'x', 'x');
+            INSERT INTO FranchiseInvoice VALUES ('i1', 'INV-0001', 'o1', 'Old One', '', '', '', '', NULL, 'Morning', '2026-12-01',
+              0, 120, 0, 120, 'SHIPPED', NULL, 'x', 'x');
+        """)
+        conn.commit()
+
+        assert [(d["name"], d["costPerKg"]) for d in svc.list_dishes(conn, "o1")] == [("Pongal", 120)]
+        assert [(d["name"], d["costPerKg"]) for d in svc.list_dishes(conn, "o2")] == [("Pongal", 120)]
+        invoice = svc.get_invoice(conn, "i1")
+        assert invoice["paymentStatus"] == "UNPAID" and invoice["franchiseGstNumber"] == ""
+        assert svc.get_outlet(conn, "o1")["gstNumber"] == ""
+        svc.ensure_schema(conn)  # idempotent: nothing is copied twice
+        assert len(svc.list_dishes(conn, "o1")) == 1

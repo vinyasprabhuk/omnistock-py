@@ -1,6 +1,7 @@
 """Franchise Transfer tab (/franchise) -- send dishes by the kg to a franchise
-outlet in a shipment and generate its invoice -- and the admin setup page for
-outlets, dishes with their food cost, and shipments (/admin/franchise)."""
+outlet in a shipment, generate its invoice and track whether it has been paid --
+and the admin setup page for outlets, each outlet's dishes with their food cost,
+shipments and the business GST number (/admin/franchise)."""
 from __future__ import annotations
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
@@ -20,16 +21,29 @@ def _prefixed(prefix: str) -> dict[str, str]:
 
 # --- Transfer & invoices ---
 
+def _days_arg() -> int | None:
+    """The 'last N days' choice for the payment summary and list; None means all time."""
+    raw = request.args.get("days", str(svc.DEFAULT_SUMMARY_DAYS))
+    if raw == "all":
+        return None
+    return int(raw) if raw.isdigit() and int(raw) in svc.SUMMARY_DAYS else svc.DEFAULT_SUMMARY_DAYS
+
+
 @bp.route("", methods=["GET"])
 @require_write
 def index():
     conn = g.conn
     shipments = svc.list_shipments(conn)
     shipment_id = request.args.get("shipmentId") or (shipments[0]["id"] if shipments else "")
+    outlet = svc.get_outlet(conn, request.args.get("franchiseId", ""))
+    days = _days_arg()
+    payment = request.args.get("payment", "")
     return render_template(
-        "franchise/index.html", outlets=svc.list_outlets(conn), dishes=svc.list_dishes(conn),
-        shipments=shipments, shipment_id=shipment_id, franchise_id=request.args.get("franchiseId", ""),
-        invoices=svc.list_invoices(conn), gst_rates=svc.GST_RATES, gst_labels=svc.GST_LABELS, today=today_key(),
+        "franchise/index.html", outlets=svc.list_outlets(conn), outlet=outlet,
+        dishes=svc.list_dishes(conn, outlet["id"]) if outlet else [], shipments=shipments, shipment_id=shipment_id,
+        invoices=svc.list_invoices(conn, days=days, payment=payment), payment=payment, days=days,
+        summary=svc.payment_summary(conn, days), summary_days=svc.SUMMARY_DAYS,
+        gst_rates=svc.GST_RATES, gst_labels=svc.GST_LABELS, today=today_key(),
     )
 
 
@@ -46,7 +60,7 @@ def transfer():
         return redirect(url_for("franchise.index", franchiseId=request.form.get("franchiseId", ""),
                                 shipmentId=request.form.get("shipmentId", "")))
     invoice = svc.get_invoice(g.conn, invoice_id)
-    flash(f"Transferred to {invoice['franchiseName']}. Invoice {invoice['invoiceNumber']} generated and marked Shipped.",
+    flash(f"Transferred to {invoice['franchiseName']}. Invoice {invoice['invoiceNumber']} generated: Shipped, Unpaid.",
           "success")
     return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
 
@@ -57,7 +71,8 @@ def invoice(invoice_id: str):
     inv = svc.get_invoice(g.conn, invoice_id)
     if inv is None:
         abort(404)
-    return render_template("franchise/invoice.html", invoice=inv, gst_labels=svc.GST_LABELS)
+    return render_template("franchise/invoice.html", invoice=inv, gst_labels=svc.GST_LABELS, today=today_key(),
+                           supplier_gstin=inv["supplierGstNumber"])
 
 
 @bp.route("/invoices/<invoice_id>/edit", methods=["GET", "POST"])
@@ -69,10 +84,8 @@ def edit(invoice_id: str):
         abort(404)
     if request.method == "POST":
         try:
-            svc.update_invoice(
-                conn, invoice_id, request.form.get("shipmentId", ""), request.form.get("invoiceDate", ""),
-                request.form.get("gst", "0"), _prefixed("kg_"), set(_prefixed("remove_")), _prefixed("add_"),
-            )
+            svc.update_invoice(conn, invoice_id, request.form.get("gst", "0"), set(_prefixed("remove_")),
+                               _prefixed("add_"))
         except ValueError as e:
             flash(str(e), "error")
             return redirect(url_for("franchise.edit", invoice_id=invoice_id))
@@ -80,14 +93,36 @@ def edit(invoice_id: str):
         return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
 
     on_invoice = {line["dishId"] for line in inv["lines"]}
-    shipments = svc.list_shipments(conn)
-    if not any(s["id"] == inv["shipmentId"] for s in shipments):
-        shipments.append({"id": inv["shipmentId"], "name": inv["shipmentName"]})
     return render_template(
-        "franchise/edit.html", invoice=inv, shipments=shipments,
-        addable=[d for d in svc.list_dishes(conn) if d["id"] not in on_invoice],
+        "franchise/edit.html", invoice=inv,
+        addable=[d for d in svc.list_dishes(conn, inv["franchiseId"]) if d["id"] not in on_invoice],
         gst_rates=svc.GST_RATES, gst_labels=svc.GST_LABELS,
     )
+
+
+@bp.route("/invoices/<invoice_id>/paid", methods=["POST"])
+@require_write
+def paid(invoice_id: str):
+    try:
+        inv = svc.mark_paid(g.conn, invoice_id, request.form.get("paidOn", ""))
+    except LookupError:
+        abort(404)
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
+    flash(f"Invoice {inv['invoiceNumber']} marked paid.", "success")
+    return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
+
+
+@bp.route("/invoices/<invoice_id>/unpaid", methods=["POST"])
+@require_write
+def unpaid(invoice_id: str):
+    try:
+        inv = svc.mark_unpaid(g.conn, invoice_id)
+    except LookupError:
+        abort(404)
+    flash(f"Invoice {inv['invoiceNumber']} marked unpaid.", "success")
+    return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
 
 
 # --- Admin setup ---
@@ -96,18 +131,37 @@ def edit(invoice_id: str):
 @require_role("ADMIN")
 def setup():
     conn = g.conn
-    return render_template("admin/franchise.html", outlets=svc.list_outlets(conn), dishes=svc.list_dishes(conn),
-                           shipments=svc.list_shipments(conn))
+    outlets = svc.list_outlets(conn)
+    selected = svc.get_outlet(conn, request.args.get("outletId", "")) or (outlets[0] if outlets else None)
+    return render_template(
+        "admin/franchise.html", outlets=outlets, selected=selected, shipments=svc.list_shipments(conn),
+        dishes=svc.list_dishes(conn, selected["id"]) if selected else [],
+        supplier_gstin=svc.get_supplier_gstin(conn),
+    )
 
 
-def _done(message: str):
+def _back(outlet_id: str | None = None):
+    return redirect(url_for("franchise_admin.setup", outletId=outlet_id) if outlet_id else url_for("franchise_admin.setup"))
+
+
+def _done(message: str, outlet_id: str | None = None):
     flash(message, "success")
-    return redirect(url_for("franchise_admin.setup"))
+    return _back(outlet_id)
 
 
-def _failed(e: Exception):
+def _failed(e: Exception, outlet_id: str | None = None):
     flash("That item no longer exists." if isinstance(e, LookupError) else str(e), "error")
-    return redirect(url_for("franchise_admin.setup"))
+    return _back(outlet_id)
+
+
+@admin_bp.route("/business", methods=["POST"])
+@require_role("ADMIN")
+def business_save():
+    try:
+        gstin = svc.set_supplier_gstin(g.conn, request.form.get("gstNumber"))
+    except ValueError as e:
+        return _failed(e)
+    return _done("Your GST number is saved. It appears on new invoices." if gstin else "Your GST number is cleared.")
 
 
 @admin_bp.route("/outlets/create", methods=["POST"])
@@ -115,10 +169,12 @@ def _failed(e: Exception):
 def outlet_create():
     f = request.form
     try:
-        svc.create_outlet(g.conn, f.get("name"), f.get("location"), f.get("ownerName"), f.get("companyName"), f.get("phone"))
+        outlet_id = svc.create_outlet(g.conn, f.get("name"), f.get("location"), f.get("ownerName"),
+                                      f.get("companyName"), f.get("phone"), f.get("gstNumber"),
+                                      f.get("copyDishesFrom") or None)
     except ValueError as e:
         return _failed(e)
-    return _done("Franchise outlet added.")
+    return _done("Franchise outlet added. Set its dishes and food cost below.", outlet_id)
 
 
 @admin_bp.route("/outlets/<outlet_id>/update", methods=["POST"])
@@ -127,10 +183,10 @@ def outlet_update(outlet_id: str):
     f = request.form
     try:
         svc.update_outlet(g.conn, outlet_id, f.get("name"), f.get("location"), f.get("ownerName"),
-                          f.get("companyName"), f.get("phone"))
+                          f.get("companyName"), f.get("phone"), f.get("gstNumber"))
     except (ValueError, LookupError) as e:
-        return _failed(e)
-    return _done("Franchise outlet saved.")
+        return _failed(e, outlet_id)
+    return _done("Franchise outlet saved.", outlet_id)
 
 
 @admin_bp.route("/outlets/<outlet_id>/delete", methods=["POST"])
@@ -143,34 +199,46 @@ def outlet_delete(outlet_id: str):
     return _done(f"{name} removed. Its past invoices are kept.")
 
 
+@admin_bp.route("/outlets/<outlet_id>/copy-dishes", methods=["POST"])
+@require_role("ADMIN")
+def outlet_copy_dishes(outlet_id: str):
+    try:
+        added = svc.copy_dishes(g.conn, request.form.get("sourceId", ""), outlet_id)
+    except (ValueError, LookupError) as e:
+        return _failed(e, outlet_id)
+    return _done(f"Copied {added} dish{'es' if added != 1 else ''} with their costs." if added
+                 else "Nothing to copy: this outlet already has every dish from that outlet.", outlet_id)
+
+
 @admin_bp.route("/dishes/create", methods=["POST"])
 @require_role("ADMIN")
 def dish_create():
+    outlet_id = request.form.get("franchiseId", "")
     try:
-        svc.create_dish(g.conn, request.form.get("name"), request.form.get("costPerKg"))
+        svc.create_dish(g.conn, outlet_id, request.form.get("name"), request.form.get("costPerKg"))
     except ValueError as e:
-        return _failed(e)
-    return _done("Dish added.")
+        return _failed(e, outlet_id)
+    return _done("Dish added.", outlet_id)
 
 
 @admin_bp.route("/dishes/<dish_id>/update", methods=["POST"])
 @require_role("ADMIN")
 def dish_update(dish_id: str):
     try:
-        svc.update_dish(g.conn, dish_id, request.form.get("name"), request.form.get("costPerKg"))
+        outlet_id = svc.update_dish(g.conn, dish_id, request.form.get("name"), request.form.get("costPerKg"))
     except (ValueError, LookupError) as e:
-        return _failed(e)
-    return _done("Dish saved. New transfers use this cost; invoices already made keep theirs.")
+        return _failed(e, request.form.get("franchiseId"))
+    return _done("Dish saved. New transfers use this cost; invoices already made keep theirs.", outlet_id)
 
 
 @admin_bp.route("/dishes/<dish_id>/delete", methods=["POST"])
 @require_role("ADMIN")
 def dish_delete(dish_id: str):
     try:
-        name = svc.remove_dish(g.conn, dish_id)
+        name, outlet_id = svc.remove_dish(g.conn, dish_id)
     except LookupError as e:
-        return _failed(e)
-    return _done(f"{name} removed from the supply list. Past invoices are kept.")
+        return _failed(e, request.form.get("franchiseId"))
+    return _done(f"{name} removed from this outlet's list. Past invoices are kept.", outlet_id)
 
 
 @admin_bp.route("/shipments/create", methods=["POST"])

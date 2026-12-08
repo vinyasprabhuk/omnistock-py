@@ -1,7 +1,7 @@
-// Live pricing for the Franchise Transfer and invoice-edit forms: every kg box
-// (.js-kg, with data-rate) updates its row's amount, then the subtotal, the GST
-// picked in the dropdown and the total. The server recomputes everything on save;
-// this is only the preview.
+// Live pricing for the Franchise Transfer and invoice-edit forms: every row
+// (.js-line: kg from a .js-kg box or the row's data-kg, rate from data-rate)
+// shows its amount, then the subtotal, the GST picked in the dropdown and the
+// total. The server recomputes everything on save; this is only the preview.
 (function () {
   var form = document.querySelector('[data-franchise-form]');
   if (!form) return;
@@ -16,10 +16,12 @@
     form.querySelectorAll('.js-line').forEach(function (row) {
       var box = row.querySelector('.js-kg');
       var removed = row.querySelector('.js-remove');
-      var kg = parseFloat(box.value);
+      // A box the user types into, or (on an existing invoice line) a fixed kg.
+      var kg = parseFloat(box ? box.value : row.dataset.kg);
+      var rate = parseFloat(box && box.dataset.rate ? box.dataset.rate : row.dataset.rate);
       var amount = 0;
       if (isFinite(kg) && kg > 0 && !(removed && removed.checked)) {
-        amount = round2(kg * parseFloat(box.dataset.rate));
+        amount = round2(kg * rate);
       }
       row.querySelector('.js-amount').textContent = amount ? money(amount) : '–';
       row.classList.toggle('line-removed', !!(removed && removed.checked));
