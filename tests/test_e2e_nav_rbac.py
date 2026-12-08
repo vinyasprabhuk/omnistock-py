@@ -21,12 +21,12 @@ import pytest
 from app.auth.permissions import ROUTE_ACCESS, can_access_route, default_route_for_role
 from tests.conftest import login, make_user
 
-ALL_ROLES = ("ADMIN", "MANAGER", "STORE", "KITCHEN", "VIEWER", "DEPARTMENT_LEAD")
+ALL_ROLES = ("ADMIN", "MANAGER", "STORE", "KITCHEN", "VIEWER", "DEPARTMENT_LEAD", "FRANCHISEE")
 
 # GET-only, no-arg routes safe to hit directly for a plain visibility check.
 SIMPLE_GET_ROUTES = (
     "/dashboard", "/inventory", "/tracker", "/wastage", "/kitchen",
-    "/intent", "/recipe", "/franchise", "/requirements", "/issue", "/purchases", "/admin",
+    "/intent", "/recipe", "/franchise", "/shipments", "/requirements", "/issue", "/purchases", "/admin",
 )
 
 

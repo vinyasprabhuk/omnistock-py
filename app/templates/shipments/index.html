@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}Shipments - {{ branding.appName }}{% endblock %}
+{% block content %}
+<h1>{{ outlet.name ~ ' ' if is_franchisee and outlet else '' }}Shipments</h1>
+
+{% if is_franchisee and not linked %}
+<div class="card" style="max-width:640px;">
+  <h2>Your login isn't linked to an outlet yet</h2>
+  <p class="text-muted">Ask the central kitchen to link this login to your franchise outlet, and your shipments will show here.</p>
+</div>
+{% else %}
+<p class="text-muted">What was sent{{ ' to ' ~ outlet.name if outlet else ' to the franchise outlets' }}, day by day: the items in each shipment, their price and what it cost.</p>
+
+<div class="card">
+  <form method="get" class="flex-row" style="align-items:flex-end;">
+    {% if not is_franchisee %}
+    <label class="field" style="width:auto;margin:0;"><span>Franchise outlet</span>
+      <select name="franchiseId" onchange="this.form.submit()" style="min-width:230px;">
+        <option value="">All outlets</option>
+        {% for o in outlets %}<option value="{{ o.id }}" {{ 'selected' if outlet and o.id == outlet.id else '' }}>{{ o.name }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label class="field" style="width:auto;margin:0;"><span>From</span><input type="date" name="from" value="{{ date_from }}"></label>
+    <label class="field" style="width:auto;margin:0;"><span>To</span><input type="date" name="to" value="{{ date_to }}"></label>
+    <button type="submit" class="btn btn-primary">Show</button>
+  </form>
+  <div class="flex-row" style="margin-top:12px;">
+    <span class="text-muted" style="font-size:0.8rem;">Quick pick:</span>
+    {% for q in quick_ranges %}
+    <a class="btn btn-sm" href="{{ url_for('shipments.index', franchiseId=outlet.id if outlet and not is_franchisee else None, **{'from': q['from'], 'to': q['to']}) }}">{{ q.label }}</a>
+    {% endfor %}
+  </div>
+</div>
+
+{% if outlet %}
+<div class="card">
+  <h2 style="margin-bottom:8px;">{{ outlet.name }}</h2>
+  <div class="flex-row" style="gap:28px;align-items:flex-start;">
+    {% if outlet.location %}<div><div class="stat-label">Location</div>{{ outlet.location }}</div>{% endif %}
+    {% if outlet.ownerName %}<div><div class="stat-label">Owner</div>{{ outlet.ownerName }}</div>{% endif %}
+    {% if outlet.companyName %}<div><div class="stat-label">Company</div>{{ outlet.companyName }}</div>{% endif %}
+    {% if outlet.phone %}<div><div class="stat-label">Phone</div>{{ outlet.phone }}</div>{% endif %}
+    {% if outlet.gstNumber %}<div><div class="stat-label">GST number</div>{{ outlet.gstNumber }}</div>{% endif %}
+  </div>
+</div>
+{% endif %}
+
+<div class="card-grid" style="grid-template-columns:repeat(auto-fit, minmax(170px,1fr));margin-bottom:16px;">
+  <div class="card stat">
+    <div class="stat-label">Total spend (with GST)</div>
+    <div class="stat-value">{{ data.total | money_grouped }}</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-label">Before GST</div>
+    <div class="stat-value">{{ data.subtotal | money_grouped }}</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-label">GST</div>
+    <div class="stat-value">{{ data.gstAmount | money_grouped }}</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-label">Shipments</div>
+    <div class="stat-value">{{ data.invoiceCount }}</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-label">Kg sent</div>
+    <div class="stat-value">{{ data.kg | fmt }}</div>
+  </div>
+  <div class="card stat">
+    <div class="stat-label">Not yet paid</div>
+    <div class="stat-value" style="color:{{ 'var(--danger)' if data.unpaidCount else 'inherit' }};">{{ data.unpaidAmount | money_grouped }}</div>
+    <div class="stat-label">{{ data.unpaidCount }} shipment{{ '' if data.unpaidCount == 1 else 's' }}</div>
+  </div>
+</div>
+
+{% if not data.days %}
+<div class="card"><p class="text-muted" style="margin:0;">No shipments between {{ date_from }} and {{ date_to }}.</p></div>
+{% else %}
+<div class="card">
+  <h2>Day by day</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Date</th><th class="num">Shipments</th><th class="num">Kg</th><th class="num">Before GST</th><th class="num">GST</th><th class="num">Spend</th></tr></thead>
+      <tbody>
+        {% for day in data.days %}
+        <tr>
+          <td><a href="#day-{{ day.date }}">{{ day.weekday }}, {{ day.date }}</a></td>
+          <td class="num">{{ day.invoices | length }}</td>
+          <td class="num">{{ day.kg | fmt }}</td>
+          <td class="num">{{ day.subtotal | money_grouped }}</td>
+          <td class="num">{{ day.gstAmount | money_grouped }}</td>
+          <td class="num"><strong>{{ day.total | money_grouped }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% for day in data.days %}
+<div class="card" id="day-{{ day.date }}">
+  <div class="flex-row" style="justify-content:space-between;align-items:baseline;">
+    <h2 style="margin:0;">{{ day.weekday }}, {{ day.date }}</h2>
+    <strong>{{ day.total | money_grouped }}</strong>
+  </div>
+  {% for inv in day.invoices %}
+  <div style="margin-top:16px;">
+    <div class="flex-row" style="justify-content:space-between;align-items:center;">
+      <div>
+        <strong>{{ inv.shipmentName }}</strong>
+        {% if not outlet %}<span class="text-muted"> &middot; {{ inv.franchiseName }}</span>{% endif %}
+        <span class="text-muted"> &middot; <a href="{{ url_for('shipments.invoice', invoice_id=inv.id) }}">{{ inv.invoiceNumber }}</a></span>
+      </div>
+      <div>
+        <span class="badge badge-success">{{ inv.status | title }}</span>
+        {% if inv.paymentStatus == 'PAID' %}<span class="badge badge-success">Paid{% if inv.paidOn %} {{ inv.paidOn }}{% endif %}</span>
+        {% else %}<span class="badge badge-danger">Unpaid &middot; {{ inv.daysUnpaid }}d</span>{% endif %}
+      </div>
+    </div>
+    <div class="table-wrap" style="margin-top:8px;">
+      <table>
+        <thead><tr><th>Item</th><th class="num">Kg</th><th class="num">Price per kg</th><th class="num">Amount</th></tr></thead>
+        <tbody>
+          {% for l in inv.lines %}
+          <tr><td>{{ l.dishName }}</td><td class="num">{{ l.qtyKg | fmt }}</td><td class="num">{{ l.ratePerKg | money_grouped }}</td><td class="num">{{ l.amount | money_grouped }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <table class="totals-table" style="margin-top:6px;">
+      <tr><td>Before GST</td><td class="num">{{ inv.subtotal | money_grouped }}</td></tr>
+      <tr><td>GST ({{ gst_labels[inv.gstRate | int] if (inv.gstRate | int) in gst_labels else inv.gstRate }})</td><td class="num">{{ inv.gstAmount | money_grouped }}</td></tr>
+      <tr><td>Shipment total</td><td class="num">{{ inv.total | money_grouped }}</td></tr>
+    </table>
+  </div>
+  {% endfor %}
+</div>
+{% endfor %}
+{% endif %}
+
+{% if outlet and price_list %}
+<div class="card">
+  <details>
+    <summary style="cursor:pointer;font-weight:700;">Price list for {{ outlet.name }} ({{ price_list | length }} items)</summary>
+    <div class="table-wrap" style="margin-top:10px;">
+      <table>
+        <thead><tr><th>Item</th><th class="num">Price per kg</th></tr></thead>
+        <tbody>
+          {% for d in price_list %}<tr><td>{{ d.name }}</td><td class="num">{{ d.costPerKg | money_grouped }}</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

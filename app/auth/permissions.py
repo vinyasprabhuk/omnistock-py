@@ -19,6 +19,7 @@ ROUTE_ACCESS: list[tuple[str, list[str]]] = [
     ("/intent", ["ADMIN"]),
     ("/recipe", ["ADMIN"]),
     ("/franchise", ["ADMIN", "MANAGER"]),
+    ("/shipments", ["ADMIN", "MANAGER", "FRANCHISEE"]),
     ("/requirements", ["ADMIN", "MANAGER", "VIEWER"]),
     ("/inventory", ["ADMIN", "MANAGER", "STORE", "VIEWER"]),
     ("/opening-stock", ["ADMIN", "MANAGER", "STORE", "KITCHEN"]),
@@ -28,7 +29,16 @@ ROUTE_ACCESS: list[tuple[str, list[str]]] = [
 ]
 
 
+# A franchisee is outside the business: they get the shipments dashboard for
+# their own outlet and nothing else. Every other route -- including the ones
+# that are open to any signed-in user above (exports, photo and receipt
+# downloads) -- is closed to them.
+FRANCHISEE_ROUTES = ("/shipments", "/logout", "/api/csrf-token")
+
+
 def can_access_route(pathname: str, role: str) -> bool:
+    if role == "FRANCHISEE":
+        return any(pathname == p or pathname.startswith(p + "/") for p in FRANCHISEE_ROUTES)
     for prefix, roles in ROUTE_ACCESS:
         if pathname.startswith(prefix):
             return role in roles
@@ -36,7 +46,7 @@ def can_access_route(pathname: str, role: str) -> bool:
 
 
 def can_write(role: str) -> bool:
-    return role != "VIEWER"
+    return role not in ("VIEWER", "FRANCHISEE")
 
 
 def default_route_for_role(role: str) -> str:
@@ -48,4 +58,6 @@ def default_route_for_role(role: str) -> str:
         return "/wastage"
     if role == "MANAGER":
         return "/requirements"
+    if role == "FRANCHISEE":
+        return "/shipments"
     return "/dashboard"

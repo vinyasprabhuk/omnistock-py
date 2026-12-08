@@ -2,11 +2,22 @@
 {% block title %}{{ invoice.invoiceNumber }} - {{ branding.appName }}{% endblock %}
 {% block content %}
 <div class="flex-row no-print" style="margin-bottom:12px;">
+  {% if read_only %}
+  <a href="{{ url_for('shipments.index') }}" class="btn btn-sm">&larr; Shipments</a>
+  {% if current_user.role in ('ADMIN', 'MANAGER') %}<a href="{{ url_for('franchise.invoice', invoice_id=invoice.id) }}" class="btn btn-sm">Open to edit or mark paid</a>{% endif %}
+  {% else %}
   <a href="{{ url_for('franchise.index') }}" class="btn btn-sm">&larr; Franchise Transfer</a>
   <a href="{{ url_for('franchise.edit', invoice_id=invoice.id) }}" class="btn btn-sm">Edit invoice</a>
+  {% endif %}
   <button type="button" class="btn btn-sm" onclick="window.print()">Print</button>
 </div>
 
+{% if read_only %}
+<div class="card invoice-sheet no-print" style="margin-bottom:12px;">
+  {% if invoice.paymentStatus == 'PAID' %}<p style="margin:0;"><span class="badge badge-success">Paid</span> Payment received{% if invoice.paidOn %} on {{ invoice.paidOn }}{% endif %}.</p>
+  {% else %}<p style="margin:0;"><span class="badge badge-danger">Unpaid</span> {{ invoice.daysUnpaid }} day{{ '' if invoice.daysUnpaid == 1 else 's' }} since the invoice date.</p>{% endif %}
+</div>
+{% else %}
 <div class="card invoice-sheet no-print" style="margin-bottom:12px;">
   {% if invoice.paymentStatus == 'PAID' %}
   <div class="flex-row" style="justify-content:space-between;">
@@ -27,6 +38,7 @@
   </form>
   {% endif %}
 </div>
+{% endif %}
 
 <div class="card invoice-sheet">
   <div class="invoice-head">
