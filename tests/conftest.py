@@ -109,6 +109,7 @@ MIGRATIONS = (
     "migrate_kitchen_requirement_v3",
     "migrate_purchase_vendor_fields",
     "migrate_purchase_webhook",
+    "migrate_add_franchise",
 )
 
 

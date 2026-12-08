@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ invoice.invoiceNumber }} - {{ branding.appName }}{% endblock %}
+{% block content %}
+<div class="flex-row no-print" style="margin-bottom:12px;">
+  <a href="{{ url_for('franchise.index') }}" class="btn btn-sm">&larr; Franchise Transfer</a>
+  <a href="{{ url_for('franchise.edit', invoice_id=invoice.id) }}" class="btn btn-sm">Edit invoice</a>
+  <button type="button" class="btn btn-sm" onclick="window.print()">Print</button>
+</div>
+
+<div class="card invoice-sheet">
+  <div class="invoice-head">
+    <div>
+      <h2>Invoice {{ invoice.invoiceNumber }}</h2>
+      <p class="text-muted" style="margin:0;">{{ branding.appName }}</p>
+    </div>
+    <div style="text-align:right;">
+      <p style="margin:0;"><span class="badge badge-success">{{ invoice.status | title }}</span></p>
+      <p class="text-muted" style="margin:6px 0 0;">Date: {{ invoice.invoiceDate }}</p>
+      <p class="text-muted" style="margin:2px 0 0;">{{ invoice.shipmentName }}</p>
+    </div>
+  </div>
+
+  <div class="invoice-party" style="margin-bottom:18px;">
+    <p class="text-muted" style="font-size:0.78rem;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;">Billed to</p>
+    <p><strong>{{ invoice.franchiseName }}</strong></p>
+    {% if invoice.companyName %}<p>{{ invoice.companyName }}</p>{% endif %}
+    {% if invoice.location %}<p>{{ invoice.location }}</p>{% endif %}
+    {% if invoice.ownerName %}<p>Owner: {{ invoice.ownerName }}</p>{% endif %}
+    {% if invoice.phone %}<p>Phone: {{ invoice.phone }}</p>{% endif %}
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>#</th><th>Dish</th><th class="num">Qty (kg)</th><th class="num">Rate per kg</th><th class="num">Amount</th></tr></thead>
+      <tbody>
+        {% for l in invoice.lines %}
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td>{{ l.dishName }}</td>
+          <td class="num">{{ l.qtyKg | fmt }}</td>
+          <td class="num">{{ l.ratePerKg | money_grouped }}</td>
+          <td class="num">{{ l.amount | money_grouped }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <table class="totals-table" style="margin-top:14px;">
+    <tr><td>Subtotal</td><td class="num">{{ invoice.subtotal | money_grouped }}</td></tr>
+    <tr><td>GST ({{ gst_labels[invoice.gstRate | int] if (invoice.gstRate | int) in gst_labels else invoice.gstRate }})</td><td class="num">{{ invoice.gstAmount | money_grouped }}</td></tr>
+    <tr><td>Total</td><td class="num">{{ invoice.total | money_grouped }}</td></tr>
+  </table>
+</div>
+{% endblock %}

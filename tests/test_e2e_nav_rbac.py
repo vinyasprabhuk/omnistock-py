@@ -26,7 +26,7 @@ ALL_ROLES = ("ADMIN", "MANAGER", "STORE", "KITCHEN", "VIEWER", "DEPARTMENT_LEAD"
 # GET-only, no-arg routes safe to hit directly for a plain visibility check.
 SIMPLE_GET_ROUTES = (
     "/dashboard", "/inventory", "/tracker", "/wastage", "/kitchen",
-    "/intent", "/recipe", "/requirements", "/issue", "/purchases", "/admin",
+    "/intent", "/recipe", "/franchise", "/requirements", "/issue", "/purchases", "/admin",
 )
 
 

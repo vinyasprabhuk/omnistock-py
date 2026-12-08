@@ -39,6 +39,7 @@ def hub():
     links = [
         {"href": "/admin/items", "label": "Item Master", "desc": "Items, units, prices, aliases"},
         {"href": "/admin/branches", "label": "Branches & Departments", "desc": "Manage locations and kitchen sections"},
+        {"href": "/admin/franchise", "label": "Franchise Setup", "desc": "Outlets, the dishes you supply and their food cost, shipments"},
         {"href": "/admin/wastage-menu", "label": "Wastage Menu", "desc": "Add or remove the dish buttons on the Wastage page"},
         {"href": "/admin/users", "label": "Users", "desc": "Create logins, assign roles and branches"},
         {"href": "/admin/status", "label": "System Status", "desc": "Database health check"},

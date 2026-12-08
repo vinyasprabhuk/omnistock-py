@@ -46,6 +46,7 @@ def create_app(config_object: str = "config.Config") -> Flask:
     from app.views.recipe import bp as recipe_bp
     from app.views.webhooks import bp as webhooks_bp
     from app.views.opening_stock import bp as opening_stock_bp
+    from app.views.franchise import admin_bp as franchise_admin_bp, bp as franchise_bp
 
     app.register_blueprint(login_bp)
     app.register_blueprint(files_bp)
@@ -64,6 +65,8 @@ def create_app(config_object: str = "config.Config") -> Flask:
     app.register_blueprint(recipe_bp)
     app.register_blueprint(webhooks_bp)
     app.register_blueprint(opening_stock_bp)
+    app.register_blueprint(franchise_bp)
+    app.register_blueprint(franchise_admin_bp)
 
     from app.services.color import is_light_color
     from app.formatting import fmt, money, money_grouped, pct
@@ -192,6 +195,7 @@ _ALL_NAV_LINKS = [
     {"href": "/kitchen", "label": "Kitchen Upload", "roles": ["ADMIN", "MANAGER", "KITCHEN"]},
     {"href": "/intent", "label": "Intent", "roles": ["ADMIN"]},
     {"href": "/recipe", "label": "Recipe", "roles": ["ADMIN"]},
+    {"href": "/franchise", "label": "Franchise Transfer", "roles": ["ADMIN", "MANAGER"]},
     {"href": "/requirements", "label": "Requirements", "roles": ["ADMIN", "MANAGER", "VIEWER"]},
     {"href": "/tracker", "label": "Daily Tracker", "roles": ["ADMIN", "STORE", "VIEWER"]},
     {"href": "/issue", "label": "Stock Issue", "roles": ["ADMIN", "MANAGER", "STORE"]},
@@ -210,6 +214,7 @@ _DESKTOP_SLOTS = [
     ("link", "/dashboard"),
     ("link", "/inventory"),
     ("link", "/tracker"),
+    ("link", "/franchise"),
     ("group", "Operations", ["/purchases", "/issue", "/wastage", "/opening-stock"]),
     ("group", "Planning", ["/intent", "/recipe", "/kitchen", "/requirements"]),
     ("link", "/admin"),

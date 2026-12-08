@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Franchise Setup - {{ branding.appName }}{% endblock %}
+{% block content %}
+<h1>Franchise Setup</h1>
+<p class="text-muted">Set up who you supply, what you supply and at what food cost, and the shipments of the day. The <a href="{{ url_for('franchise.index') }}">Franchise Transfer</a> tab uses all three.</p>
+
+<div class="card" style="max-width:980px;">
+  <h2>Franchise outlets ({{ outlets | length }})</h2>
+  {% for o in outlets %}
+  <form method="post" action="{{ url_for('franchise_admin.outlet_update', outlet_id=o.id) }}" class="flex-row" style="align-items:flex-end;padding:10px 0;border-top:1px solid var(--border);">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label class="field" style="width:auto;margin:0;"><span>Outlet name</span><input type="text" name="name" value="{{ o.name }}" required style="width:170px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Location</span><input type="text" name="location" value="{{ o.location }}" style="width:150px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Owner name</span><input type="text" name="ownerName" value="{{ o.ownerName }}" style="width:150px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Company name</span><input type="text" name="companyName" value="{{ o.companyName }}" style="width:170px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Phone</span><input type="tel" name="phone" value="{{ o.phone }}" style="width:130px;"></label>
+    <button type="submit" class="btn btn-sm">Save</button>
+    <button type="submit" class="btn btn-sm btn-danger" formaction="{{ url_for('franchise_admin.outlet_delete', outlet_id=o.id) }}" formnovalidate onclick="return confirm('Remove {{ o.name | e }}? Its past invoices are kept.');">Remove</button>
+  </form>
+  {% endfor %}
+  {% if not outlets %}<p class="text-muted">No outlets yet. Add the first one below.</p>{% endif %}
+
+  <h3 style="margin-top:18px;">Add an outlet</h3>
+  <form method="post" action="{{ url_for('franchise_admin.outlet_create') }}" class="flex-row" style="align-items:flex-end;">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label class="field" style="width:auto;margin:0;"><span>Outlet name</span><input type="text" name="name" required style="width:170px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Location</span><input type="text" name="location" style="width:150px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Owner name</span><input type="text" name="ownerName" style="width:150px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Company name</span><input type="text" name="companyName" style="width:170px;"></label>
+    <label class="field" style="width:auto;margin:0;"><span>Phone</span><input type="tel" name="phone" style="width:130px;"></label>
+    <button type="submit" class="btn btn-primary">Add outlet</button>
+  </form>
+</div>
+
+<div class="card" style="max-width:700px;">
+  <h2>Dishes you supply ({{ dishes | length }})</h2>
+  <p class="text-muted">Food cost is the price per kg charged to the franchise. Changing it applies to new transfers; invoices already made keep the cost they were made with.</p>
+  {% for d in dishes %}
+  <form method="post" action="{{ url_for('franchise_admin.dish_update', dish_id=d.id) }}" class="flex-row" style="align-items:flex-end;padding:8px 0;border-top:1px solid var(--border);">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label class="field" style="width:auto;margin:0;flex:1;min-width:180px;"><span>Dish name</span><input type="text" name="name" value="{{ d.name }}" required></label>
+    <label class="field" style="width:auto;margin:0;"><span>Food cost per kg (&#8377;)</span><input type="number" name="costPerKg" value="{{ '%.2f' | format(d.costPerKg) }}" min="0" step="0.01" required style="width:130px;"></label>
+    <button type="submit" class="btn btn-sm">Save</button>
+    <button type="submit" class="btn btn-sm btn-danger" formaction="{{ url_for('franchise_admin.dish_delete', dish_id=d.id) }}" formnovalidate onclick="return confirm('Remove {{ d.name | e }} from the supply list? Past invoices are kept.');">Remove</button>
+  </form>
+  {% endfor %}
+  {% if not dishes %}<p class="text-muted">No dishes yet. Add the first one below.</p>{% endif %}
+
+  <h3 style="margin-top:18px;">Add a dish</h3>
+  <form method="post" action="{{ url_for('franchise_admin.dish_create') }}" class="flex-row" style="align-items:flex-end;">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label class="field" style="width:auto;margin:0;flex:1;min-width:180px;"><span>Dish name</span><input type="text" name="name" required></label>
+    <label class="field" style="width:auto;margin:0;"><span>Food cost per kg (&#8377;)</span><input type="number" name="costPerKg" min="0" step="0.01" required style="width:130px;"></label>
+    <button type="submit" class="btn btn-primary">Add dish</button>
+  </form>
+</div>
+
+<div class="card" style="max-width:700px;">
+  <h2>Shipments ({{ shipments | length }})</h2>
+  <p class="text-muted">The shipments you send in a day, for example Morning Shipment and Evening Shipment. Each shows as its own choice on the transfer page.</p>
+  {% for s in shipments %}
+  <form method="post" action="{{ url_for('franchise_admin.shipment_update', shipment_id=s.id) }}" class="flex-row" style="align-items:flex-end;padding:8px 0;border-top:1px solid var(--border);">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label class="field" style="width:auto;margin:0;flex:1;min-width:180px;"><span>Shipment name</span><input type="text" name="name" value="{{ s.name }}" required></label>
+    <button type="submit" class="btn btn-sm">Save</button>
+    <button type="submit" class="btn btn-sm btn-danger" formaction="{{ url_for('franchise_admin.shipment_delete', shipment_id=s.id) }}" formnovalidate onclick="return confirm('Remove {{ s.name | e }}? Past invoices are kept.');">Remove</button>
+  </form>
+  {% endfor %}
+  {% if not shipments %}<p class="text-muted">No shipments yet. Add the first one below.</p>{% endif %}
+
+  <h3 style="margin-top:18px;">Add a shipment</h3>
+  <form method="post" action="{{ url_for('franchise_admin.shipment_create') }}" class="flex-row" style="align-items:flex-end;">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label class="field" style="width:auto;margin:0;flex:1;min-width:180px;"><span>Shipment name</span><input type="text" name="name" placeholder="e.g. Morning Shipment" required></label>
+    <button type="submit" class="btn btn-primary">Add shipment</button>
+  </form>
+</div>
+{% endblock %}
