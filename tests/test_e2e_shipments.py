@@ -17,12 +17,20 @@ from tests.test_e2e_franchise import _make_invoice, setup_data  # noqa: F401  (f
 PASSWORD = "franchise-pass-1"
 
 
+def _post(client, url, **data):
+    return client.post(url, data={"_csrf_token": csrf_token(client), **data}, follow_redirects=True)
+
+
 def _franchisee(full_app, conn, outlet_id):
     username = f"fr_{uuid.uuid4().hex[:8]}"
     admin_service.create_user(conn, "Outlet Owner", username, PASSWORD, "FRANCHISEE", None, None, outlet_id)
     client = full_app.test_client()
     assert login(client, username, PASSWORD).status_code == 302
     return client
+
+
+ANNA = "annanagarchennai"          # slug of "Anna Nagar" + "Chennai" in the franchise test fixture
+TNAGAR = "tnagarchennaisouth"      # slug of "T Nagar" + "Chennai South"
 
 
 def _staff(full_app, conn, role, branch_id=None):
@@ -34,7 +42,7 @@ def _staff(full_app, conn, role, branch_id=None):
 
 def _text(client, url):
     """The page as a reader sees it: tags dropped, entities decoded, whitespace collapsed."""
-    html = client.get(url).get_data(as_text=True)
+    html = client.get(url, follow_redirects=True).get_data(as_text=True)
     return " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
 
 
@@ -104,23 +112,26 @@ class TestFranchiseeSeesOnlyTheirOutlet:
 
     def test_own_invoice_opens_read_only_and_another_outlets_is_a_404(self, full_app, full_db_conn, shipped):
         client = _franchisee(full_app, full_db_conn, shipped["outlet"])
-        resp = client.get(f"/shipments/invoices/{shipped['inv_yesterday']}")
+        resp = client.get(f"/{ANNA}/invoices/{shipped['inv_yesterday']}")
         html = resp.get_data(as_text=True)
         assert resp.status_code == 200 and "INV-0001" in html
         assert "Mark as paid" not in html and "Edit invoice" not in html and "Mark unpaid" not in html
-        assert client.get(f"/shipments/invoices/{shipped['inv_tnagar']}").status_code == 404
-        assert client.get("/shipments/invoices/nope").status_code == 404
+        assert client.get(f"/{ANNA}/invoices/{shipped['inv_tnagar']}").status_code == 404  # another outlet's invoice
+        assert client.get(f"/{ANNA}/invoices/nope").status_code == 404
+        assert client.get(f"/{TNAGAR}/invoices/{shipped['inv_tnagar']}").status_code == 302  # not their address at all
 
     def test_the_nav_offers_only_the_dashboard(self, full_app, full_db_conn, shipped):
         html = _franchisee(full_app, full_db_conn, shipped["outlet"]).get("/shipments").get_data(as_text=True)
-        assert 'href="/shipments"' in html
+        assert f'href="/{ANNA}"' in html and 'href="/shipments"' not in html
+        assert "More" not in html
         for href in ("/franchise", "/admin", "/dashboard", "/inventory", "/tracker", "/purchases", "/kitchen"):
             assert f'href="{href}"' not in html
 
     @pytest.mark.parametrize("path", [
         "/franchise", "/franchise/invoices/x", "/admin", "/admin/franchise", "/admin/users", "/dashboard", "/inventory",
         "/tracker", "/purchases", "/kitchen", "/recipe", "/intent", "/requirements", "/wastage", "/issue",
-        "/export/inventory", "/export/tracker", "/api/wastage/photo/x", "/api/purchases/receipt/x", "/opening-stock"])
+        "/export/inventory", "/export/tracker", "/api/wastage/photo/x", "/api/purchases/receipt/x", "/opening-stock",
+        "/tnagarchennaisouth", "/tnagarchennaisouth/invoices/x", "/nosuchoutlet"])
     def test_every_other_page_is_closed_to_a_franchisee(self, full_app, full_db_conn, shipped, path):
         resp = _franchisee(full_app, full_db_conn, shipped["outlet"]).get(path)
         assert resp.status_code == 302 and resp.headers["Location"].endswith("/shipments")
@@ -189,7 +200,7 @@ class TestStaffDashboard:
         assert "No shipments between 2020-01-01 and 2020-01-31" in page and "₹0.00" in page
 
     def test_admin_invoice_view_links_to_the_editable_one(self, full_app, full_db_conn, shipped):
-        html = _staff(full_app, full_db_conn, "ADMIN").get(f"/shipments/invoices/{shipped['inv_today']}").get_data(as_text=True)
+        html = _staff(full_app, full_db_conn, "ADMIN").get(f"/{ANNA}/invoices/{shipped['inv_today']}").get_data(as_text=True)
         assert "Open to edit or mark paid" in html and "Mark as paid" not in html
 
 
@@ -205,3 +216,139 @@ class TestRanges:
     def test_a_range_longer_than_a_year_is_cut(self):
         start, end = svc.parse_range("2020-01-01", "2026-12-01")
         assert end == "2026-12-01" and start == shift_date_key(end, -365)
+
+
+class TestOutletAddresses:
+    """Each outlet's dashboard is at its own address made from its name and location."""
+
+    def test_a_new_outlet_gets_an_address_from_its_name_and_location(self, full_db_conn):
+        a = svc.create_outlet(full_db_conn, "Tiffin Moksha", "Anna Nagar", "", "", "")
+        assert svc.get_outlet(full_db_conn, a)["slug"] == "tiffinmokshaannanagar"
+        b = svc.create_outlet(full_db_conn, "Tiffin Moksha - Velachery!", "5th Avenue, Chennai", "", "", "")
+        assert svc.get_outlet(full_db_conn, b)["slug"] == "tiffinmokshavelachery5thavenuechennai"
+
+    def test_two_outlets_never_share_an_address(self, full_db_conn):
+        a = svc.create_outlet(full_db_conn, "Same Place", "Here", "", "", "")
+        b = svc.create_outlet(full_db_conn, "Same  Place", "HERE", "", "", "")
+        assert svc.get_outlet(full_db_conn, a)["slug"] == "sameplacehere"
+        assert svc.get_outlet(full_db_conn, b)["slug"] == "sameplacehere2"
+
+    def test_an_address_can_be_typed_in_and_is_tidied(self, full_db_conn):
+        a = svc.create_outlet(full_db_conn, "Tiffin Moksha", "5th Avenue, Anna Nagar", "", "", "", slug="Tiffin Moksha-Anna Nagar")
+        assert svc.get_outlet(full_db_conn, a)["slug"] == "tiffinmokshaannanagar"
+
+    @pytest.mark.parametrize("bad,message", [("ab", "3 to 60"), ("x" * 61, "3 to 60"), ("!!", "3 to 60"),
+                                             ("admin", "used by the app"), ("Shipments", "used by the app"),
+                                             ("login", "used by the app")])
+    def test_bad_addresses_are_refused(self, full_db_conn, bad, message):
+        with pytest.raises(ValueError, match=message):
+            svc.create_outlet(full_db_conn, "Some Outlet", "Place", "", "", "", slug=bad)
+        assert svc.list_outlets(full_db_conn) == []
+
+    def test_an_address_in_use_cannot_be_taken(self, full_db_conn):
+        svc.create_outlet(full_db_conn, "First", "Place", "", "", "", slug="mainstreet")
+        with pytest.raises(ValueError, match="already belongs to First"):
+            svc.create_outlet(full_db_conn, "Second", "Place", "", "", "", slug="Main Street")
+
+    def test_an_automatic_address_that_is_reserved_gets_a_number(self, full_db_conn):
+        a = svc.create_outlet(full_db_conn, "Admin", "", "", "", "")
+        assert svc.get_outlet(full_db_conn, a)["slug"] == "admin2"
+
+    def test_renaming_an_outlet_keeps_its_address_but_it_can_be_changed_on_purpose(self, full_db_conn):
+        a = svc.create_outlet(full_db_conn, "Tiffin Moksha", "Anna Nagar", "", "", "")
+        svc.update_outlet(full_db_conn, a, "Tiffin Moksha Renamed", "Elsewhere", "", "", "", "", "")
+        assert svc.get_outlet(full_db_conn, a)["slug"] == "tiffinmokshaannanagar"
+        svc.update_outlet(full_db_conn, a, "Tiffin Moksha Renamed", "Elsewhere", "", "", "", "", "annanagar")
+        assert svc.get_outlet(full_db_conn, a)["slug"] == "annanagar"
+        with pytest.raises(ValueError, match="3 to 60"):
+            svc.update_outlet(full_db_conn, a, "X", "", "", "", "", "", "a")
+        assert svc.get_outlet(full_db_conn, a)["slug"] == "annanagar"
+
+    def test_an_outlet_can_keep_its_own_address_when_saved_again(self, full_db_conn):
+        a = svc.create_outlet(full_db_conn, "Tiffin Moksha", "Anna Nagar", "", "", "")
+        svc.update_outlet(full_db_conn, a, "Tiffin Moksha", "Anna Nagar", "", "", "", "", "tiffinmokshaannanagar")
+        assert svc.get_outlet(full_db_conn, a)["slug"] == "tiffinmokshaannanagar"
+
+    def test_outlets_made_before_addresses_existed_get_one(self, full_db_conn):
+        a = svc.create_outlet(full_db_conn, "Old Outlet", "Adyar", "", "", "")
+        full_db_conn.execute("UPDATE Franchise SET slug = NULL WHERE id = ?", (a,))
+        full_db_conn.commit()
+        svc.ensure_schema(full_db_conn)
+        assert svc.get_outlet(full_db_conn, a)["slug"] == "oldoutletadyar"
+
+    def test_every_page_the_app_serves_is_reserved(self, full_app):
+        first_segments = {rule.rule.strip("/").split("/")[0] for rule in full_app.url_map.iter_rules()
+                          if not rule.rule.startswith("/<")}
+        first_segments = {svc.slugify(seg) for seg in first_segments if seg}
+        missing = {seg for seg in first_segments if seg not in svc.RESERVED_SLUGS}
+        assert not missing, f"add to RESERVED_SLUGS in app/services/franchise.py: {missing}"
+
+    def test_admin_sets_and_changes_addresses_from_setup(self, full_app, full_db_conn):
+        client = _staff(full_app, full_db_conn, "ADMIN")
+        html = _post(client, "/admin/franchise/outlets/create", name="Tiffin Moksha", location="5th Avenue, Anna Nagar",
+                     slug="").get_data(as_text=True)
+        assert "tiffinmoksha5thavenueannanagar" in html
+        outlet = svc.list_outlets(full_db_conn)[0]
+        html = _post(client, f"/admin/franchise/outlets/{outlet['id']}/update", name="Tiffin Moksha",
+                     location="5th Avenue, Anna Nagar", slug="tiffinmokshaannanagar").get_data(as_text=True)
+        assert "tiffinmokshaannanagar" in html
+        assert svc.get_outlet(full_db_conn, outlet["id"])["slug"] == "tiffinmokshaannanagar"
+        html = _post(client, f"/admin/franchise/outlets/{outlet['id']}/update", name="Tiffin Moksha", slug="admin").get_data(as_text=True)
+        assert "used by the app" in html
+        assert svc.get_outlet(full_db_conn, outlet["id"])["slug"] == "tiffinmokshaannanagar"
+
+    def test_the_outlet_dashboard_opens_at_its_address_for_admin_and_manager(self, full_app, full_db_conn, branch_id, shipped):
+        for client in (_staff(full_app, full_db_conn, "ADMIN"), _staff(full_app, full_db_conn, "MANAGER", branch_id)):
+            resp = client.get(f"/{ANNA}")
+            page = _text(client, f"/{ANNA}")
+            assert resp.status_code == 200 and "Idli Batter" in page and "INV-0001" in page
+            assert "Kesari" not in page and "T Nagar" not in page.split("Franchise outlet")[0]
+
+    def test_admin_can_open_any_outlets_address(self, full_app, full_db_conn, shipped):
+        page = _text(_staff(full_app, full_db_conn, "ADMIN"), f"/{TNAGAR}")
+        assert "Kesari" in page and "Sambar" not in page and "Mala Foods" in page
+
+    def test_picking_an_outlet_in_the_overview_goes_to_its_address(self, full_app, full_db_conn, shipped):
+        admin = _staff(full_app, full_db_conn, "ADMIN")
+        resp = admin.get(f"/shipments?franchiseId={shipped['tnagar']}&from=2026-12-01&to=2026-12-31")
+        assert resp.status_code == 302 and resp.headers["Location"].endswith(f"/{TNAGAR}?from=2026-12-01&to=2026-12-31")
+        assert admin.get("/shipments?franchiseId=").status_code == 200  # "All outlets"
+
+    def test_a_franchisee_visiting_shipments_lands_on_their_own_address(self, full_app, full_db_conn, shipped):
+        resp = _franchisee(full_app, full_db_conn, shipped["outlet"]).get("/shipments")
+        assert resp.status_code == 302 and resp.headers["Location"].endswith(f"/{ANNA}")
+
+    def test_a_franchisee_cannot_open_another_outlets_address(self, full_app, full_db_conn, shipped):
+        resp = _franchisee(full_app, full_db_conn, shipped["outlet"]).get(f"/{TNAGAR}")
+        assert resp.status_code == 302 and resp.headers["Location"].endswith("/shipments")
+
+    def test_unknown_and_removed_addresses_are_a_404_for_staff(self, full_app, full_db_conn, shipped):
+        admin = _staff(full_app, full_db_conn, "ADMIN")
+        assert admin.get("/nosuchoutlet").status_code == 404
+        svc.remove_outlet(full_db_conn, shipped["tnagar"])
+        assert admin.get(f"/{TNAGAR}").status_code == 404
+
+    def test_signed_out_visitors_are_sent_to_log_in(self, full_app, full_db_conn, shipped):
+        resp = full_app.test_client().get(f"/{ANNA}")
+        assert resp.status_code == 302 and "/login" in resp.headers["Location"]
+
+    @pytest.mark.parametrize("role", ["KITCHEN", "STORE", "VIEWER", "DEPARTMENT_LEAD"])
+    def test_other_staff_cannot_open_an_outlet_address(self, full_app, full_db_conn, branch_id, shipped, role):
+        assert _staff(full_app, full_db_conn, role, branch_id).get(f"/{ANNA}").status_code == 302
+
+    def test_an_address_that_starts_with_a_page_name_still_works(self, full_app, full_db_conn):
+        """Prefix matching used to treat /adminfoods like /admin."""
+        outlet = svc.create_outlet(full_db_conn, "Admin Foods", "", "", "", "")  # "adminfoods"
+        dish = svc.create_dish(full_db_conn, outlet, "Rice", "10")
+        franchisee = _franchisee(full_app, full_db_conn, outlet)
+        resp = franchisee.get("/adminfoods")
+        assert svc.get_outlet(full_db_conn, outlet)["slug"] == "adminfoods" and resp.status_code == 200
+        assert "Rice" in _text(franchisee, "/adminfoods")
+        assert _staff(full_app, full_db_conn, "STORE").get("/adminfoods").status_code == 302  # staff rules unchanged
+        assert dish
+
+    def test_existing_pages_are_not_shadowed_by_the_address_route(self, full_app, full_db_conn, shipped):
+        admin = _staff(full_app, full_db_conn, "ADMIN")
+        for path, marker in (("/dashboard", "Period"), ("/admin", "Franchise Setup"), ("/franchise", "Franchise Transfer"),
+                             ("/tracker", "Tracker")):
+            assert marker in admin.get(path).get_data(as_text=True), path

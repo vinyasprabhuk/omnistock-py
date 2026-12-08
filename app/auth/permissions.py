@@ -29,20 +29,27 @@ ROUTE_ACCESS: list[tuple[str, list[str]]] = [
 ]
 
 
-# A franchisee is outside the business: they get the shipments dashboard for
-# their own outlet and nothing else. Every other route -- including the ones
+# A franchisee is outside the business: they get the dashboard at their own outlet's
+# address (and /shipments, which just sends them there) and nothing else. Every other route -- including the ones
 # that are open to any signed-in user above (exports, photo and receipt
 # downloads) -- is closed to them.
-FRANCHISEE_ROUTES = ("/shipments", "/logout", "/api/csrf-token")
+FRANCHISEE_ROUTES = ("/logout", "/api/csrf-token")
 
 
-def can_access_route(pathname: str, role: str) -> bool:
+def _under(pathname: str, prefix: str) -> bool:
+    return pathname == prefix or pathname.startswith(prefix + "/")
+
+
+def can_access_route(pathname: str, role: str, own_slug: str | None = None) -> bool:
+    """own_slug: a franchisee's own outlet address (e.g. 'tiffinmokshaannanagar'), the one
+    page tree outside FRANCHISEE_ROUTES they may use."""
     if role == "FRANCHISEE":
-        return any(pathname == p or pathname.startswith(p + "/") for p in FRANCHISEE_ROUTES)
+        return (pathname == "/shipments" or any(_under(pathname, p) for p in FRANCHISEE_ROUTES)
+                or bool(own_slug and _under(pathname, "/" + own_slug)))
     for prefix, roles in ROUTE_ACCESS:
-        if pathname.startswith(prefix):
+        if _under(pathname, prefix):
             return role in roles
-    return True  # routes not listed (e.g. /login) are open to any authenticated user
+    return True  # routes not listed (e.g. /login, or an outlet's own address) are open to any signed-in user
 
 
 def can_write(role: str) -> bool:
