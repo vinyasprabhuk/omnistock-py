@@ -691,20 +691,32 @@ class TestDeleteInvoice:
         html = _client(full_app, full_db_conn).get(f"/franchise/invoices/{a}").get_data(as_text=True)
         assert "Delete invoice" in html and "confirm('Delete invoice INV-0001?" in html
 
-    def test_manager_can_neither_edit_delete_nor_restore(self, full_app, full_db_conn, branch_id, setup_data):
+    def test_manager_can_edit_but_not_delete_or_restore(self, full_app, full_db_conn, branch_id, setup_data):
         a, _ = self._two(full_db_conn, setup_data)
         manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
         html = manager.get(f"/franchise/invoices/{a}").get_data(as_text=True)
-        assert "Delete invoice" not in html and "Edit invoice" not in html
-        assert manager.get(f"/franchise/invoices/{a}/edit").status_code == 302
-        for action in ("delete", "edit"):
-            resp = manager.post(f"/franchise/invoices/{a}/{action}", data={"_csrf_token": csrf_token(manager), "gst": "18"})
-            assert resp.status_code == 302
-        assert svc.get_invoice(full_db_conn, a)["status"] == "SHIPPED" and svc.get_invoice(full_db_conn, a)["gstRate"] == 0
+        assert "Edit invoice" in html and "Delete invoice" not in html
+        assert manager.get(f"/franchise/invoices/{a}/edit").status_code == 200
+        resp = manager.post(f"/franchise/invoices/{a}/delete", data={"_csrf_token": csrf_token(manager)})
+        assert resp.status_code == 302 and svc.get_invoice(full_db_conn, a)["status"] == "SHIPPED"
         svc.delete_invoice(full_db_conn, a)
         manager.post(f"/franchise/invoices/{a}/restore", data={"_csrf_token": csrf_token(manager)})
         assert svc.get_invoice(full_db_conn, a)["status"] == "DELETED"
         assert "Deleted invoices" not in manager.get("/franchise").get_data(as_text=True)
+
+    def test_manager_edits_an_invoice_like_an_admin(self, full_app, full_db_conn, branch_id, setup_data):
+        d = setup_data
+        inv_id = _make_invoice(full_db_conn, d, idli="2", sambar="4", date="2026-12-08")
+        sambar = [l for l in svc.get_invoice(full_db_conn, inv_id)["lines"] if l["dishName"] == "Sambar"][0]
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        listing = manager.get("/franchise").get_data(as_text=True)
+        assert f"/franchise/invoices/{inv_id}/edit" in listing
+        html = _post(manager, f"/franchise/invoices/{inv_id}/edit", gst="5", invoiceDate="2026-12-05",
+                     **{f"remove_{sambar['id']}": "on"}).get_data(as_text=True)
+        assert "updated" in html
+        inv = svc.get_invoice(full_db_conn, inv_id)
+        assert [l["dishName"] for l in inv["lines"]] == ["Idli Batter"]
+        assert (inv["invoiceDate"], inv["gstRate"], inv["total"]) == ("2026-12-05", 5, 420)
 
     def test_unknown_invoice_and_restoring_one_that_is_not_deleted(self, full_app, full_db_conn, setup_data):
         a, _ = self._two(full_db_conn, setup_data)

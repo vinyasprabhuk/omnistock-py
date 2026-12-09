@@ -150,7 +150,7 @@ def invoice(invoice_id: str):
 
 
 @bp.route("/invoices/<invoice_id>/edit", methods=["GET", "POST"])
-@require_role("ADMIN")
+@require_role("ADMIN", "MANAGER")
 def edit(invoice_id: str):
     conn = g.conn
     inv = svc.get_invoice(conn, invoice_id)

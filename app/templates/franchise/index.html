@@ -228,7 +228,7 @@
           <td><span class="badge badge-success">{{ i.status | title }}</span></td>
           <td>{% if i.paymentStatus == 'PAID' %}<span class="badge badge-success">Paid{% if i.paidOn %} {{ i.paidOn }}{% endif %}</span>
             {% else %}<span class="badge badge-danger">Unpaid &middot; {{ i.daysUnpaid }}d</span>{% endif %}</td>
-          <td>{% if current_user.role == 'ADMIN' %}<a href="{{ url_for('franchise.edit', invoice_id=i.id) }}" class="btn btn-sm">Edit</a>{% endif %}</td>
+          <td><a href="{{ url_for('franchise.edit', invoice_id=i.id) }}" class="btn btn-sm">Edit</a></td>
         </tr>
         {% endfor %}
       </tbody>
