@@ -691,13 +691,16 @@ class TestDeleteInvoice:
         html = _client(full_app, full_db_conn).get(f"/franchise/invoices/{a}").get_data(as_text=True)
         assert "Delete invoice" in html and "confirm('Delete invoice INV-0001?" in html
 
-    def test_manager_can_edit_but_not_delete_or_restore(self, full_app, full_db_conn, branch_id, setup_data):
+    def test_manager_can_neither_edit_delete_nor_restore(self, full_app, full_db_conn, branch_id, setup_data):
         a, _ = self._two(full_db_conn, setup_data)
         manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
-        assert "Delete invoice" not in manager.get(f"/franchise/invoices/{a}").get_data(as_text=True)
-        assert "Edit invoice" in manager.get(f"/franchise/invoices/{a}").get_data(as_text=True)
-        resp = manager.post(f"/franchise/invoices/{a}/delete", data={"_csrf_token": csrf_token(manager)})
-        assert resp.status_code == 302 and svc.get_invoice(full_db_conn, a)["status"] == "SHIPPED"
+        html = manager.get(f"/franchise/invoices/{a}").get_data(as_text=True)
+        assert "Delete invoice" not in html and "Edit invoice" not in html
+        assert manager.get(f"/franchise/invoices/{a}/edit").status_code == 302
+        for action in ("delete", "edit"):
+            resp = manager.post(f"/franchise/invoices/{a}/{action}", data={"_csrf_token": csrf_token(manager), "gst": "18"})
+            assert resp.status_code == 302
+        assert svc.get_invoice(full_db_conn, a)["status"] == "SHIPPED" and svc.get_invoice(full_db_conn, a)["gstRate"] == 0
         svc.delete_invoice(full_db_conn, a)
         manager.post(f"/franchise/invoices/{a}/restore", data={"_csrf_token": csrf_token(manager)})
         assert svc.get_invoice(full_db_conn, a)["status"] == "DELETED"
@@ -722,3 +725,160 @@ class TestDeleteInvoice:
         assert "INV-0002" in page and "INV-0001" not in page
         assert client.get(f"/annanagarchennai/invoices/{a}").status_code == 404
         assert client.get(f"/annanagarchennai/invoices/{b}").status_code == 200
+
+
+class TestApprovalBeforeTransfer:
+    """A Manager's transfer is a request; only an Admin's approval generates the invoice
+    (and unlocks sharing the indent on WhatsApp)."""
+
+    def _submit(self, manager, d, gst="0", shipment="morning", outlet="outlet", **kgs):
+        data = {"franchiseId": d[outlet], "shipmentId": d[shipment], "invoiceDate": "2026-12-08", "gst": gst}
+        data.update({f"kg_{d[k]}": v for k, v in kgs.items()})
+        return _post(manager, "/franchise/requests", **data)
+
+    def _requests(self, conn):
+        return [dict(r) for r in conn.execute("SELECT * FROM FranchiseRequest ORDER BY requestNumber")]
+
+    def test_a_manager_submits_a_request_and_no_invoice_exists_yet(self, full_app, full_db_conn, branch_id, setup_data):
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        html = self._submit(manager, setup_data, gst="5", idli="2.5", sambar="4").get_data(as_text=True)
+        assert "REQ-0001 for Anna Nagar is sent for approval" in html
+        (req,) = self._requests(full_db_conn)
+        assert (req["status"], req["subtotal"], req["gstAmount"], req["total"]) == ("PENDING", 1102, 55.1, 1157.1)
+        assert _invoices(full_db_conn) == []
+        assert "Waiting for approval" in html and "Your requests" in html
+
+    def test_a_managers_form_offers_submit_for_approval_not_transfer_or_whatsapp(self, full_app, full_db_conn, branch_id, setup_data):
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        html = manager.get(f"/franchise?franchiseId={setup_data['outlet']}").get_data(as_text=True)
+        assert "Submit for approval" in html and "/franchise/requests" in html
+        assert "Transfer &amp; Generate Invoice" not in html and "Share on WhatsApp" not in html and 'js-whatsapp' not in html
+
+    def test_an_admins_form_still_transfers_directly_with_whatsapp(self, full_app, full_db_conn, setup_data):
+        html = _client(full_app, full_db_conn).get(f"/franchise?franchiseId={setup_data['outlet']}").get_data(as_text=True)
+        assert "Transfer &amp; Generate Invoice" in html and "Share on WhatsApp" in html and "Submit for approval" not in html
+
+    def test_a_manager_cannot_transfer_directly(self, full_app, full_db_conn, branch_id, setup_data):
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        resp = manager.post("/franchise/transfer", data={"_csrf_token": csrf_token(manager), "franchiseId": setup_data["outlet"],
+                                                         "shipmentId": setup_data["morning"], "gst": "0",
+                                                         f"kg_{setup_data['idli']}": "5"})
+        assert resp.status_code == 302 and _invoices(full_db_conn) == []
+
+    def test_the_admin_sees_the_pending_request_with_its_items_and_a_nav_badge(self, full_app, full_db_conn, branch_id, setup_data):
+        self._submit(_client(full_app, full_db_conn, "MANAGER", branch_id), setup_data, idli="2.5", sambar="4")
+        admin = _client(full_app, full_db_conn)
+        html = admin.get("/franchise").get_data(as_text=True)
+        assert "Waiting for your approval (1)" in html and "REQ-0001" in html
+        for text in ("Anna Nagar", "Morning Shipment", "Idli Batter", "Sambar", "2.5", "1,102.00", "Approve &amp; generate invoice", "Reject"):
+            assert text in html
+        assert 'title="Transfers waiting for your approval">1<' in html
+        assert "Waiting for your approval" not in _client(full_app, full_db_conn, "MANAGER", branch_id).get("/franchise").get_data(as_text=True)
+
+    def test_approving_generates_the_invoice_exactly_as_requested(self, full_app, full_db_conn, branch_id, setup_data):
+        d = setup_data
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        self._submit(manager, d, gst="5", idli="2.5", sambar="4")
+        req_id = self._requests(full_db_conn)[0]["id"]
+        svc.update_dish(full_db_conn, d["idli"], "Idli Batter", "999")  # cost changes after the request was made
+        admin = _client(full_app, full_db_conn)
+        html = _post(admin, f"/franchise/requests/{req_id}/approve").get_data(as_text=True)
+        assert "Approved. Invoice INV-0001 generated" in html and "Share indent on WhatsApp" in html
+        (inv,) = _invoices(full_db_conn)
+        assert (inv["status"], inv["paymentStatus"], inv["invoiceDate"], inv["gstRate"]) == ("SHIPPED", "UNPAID", "2026-12-08", 5)
+        assert (inv["subtotal"], inv["gstAmount"], inv["total"]) == (1102, 55.1, 1157.1)  # the requested rate, not 999
+        lines = svc.get_invoice(full_db_conn, inv["id"])["lines"]
+        assert [(l["dishName"], l["qtyKg"], l["ratePerKg"], l["amount"]) for l in lines] == [
+            ("Idli Batter", 2.5, 200, 500), ("Sambar", 4, 150.5, 602)]
+        req = svc.get_request(full_db_conn, req_id)
+        assert (req["status"], req["invoiceId"], req["invoiceNumber"]) == ("APPROVED", inv["id"], "INV-0001")
+        assert req["decidedById"] and req["decidedAt"]
+
+    def test_the_manager_then_sees_it_approved_with_the_invoice_and_can_share_the_indent(self, full_app, full_db_conn, branch_id, setup_data):
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        self._submit(manager, setup_data, idli="2")
+        req_id = self._requests(full_db_conn)[0]["id"]
+        _post(_client(full_app, full_db_conn), f"/franchise/requests/{req_id}/approve")
+        page = manager.get("/franchise").get_data(as_text=True)
+        assert "Approved" in page and "INV-0001" in page
+        inv_id = _invoices(full_db_conn)[0]["id"]
+        assert "Share indent on WhatsApp" in manager.get(f"/franchise/invoices/{inv_id}").get_data(as_text=True)
+
+    def test_a_request_cannot_be_approved_twice(self, full_app, full_db_conn, branch_id, setup_data):
+        self._submit(_client(full_app, full_db_conn, "MANAGER", branch_id), setup_data, idli="2")
+        req_id = self._requests(full_db_conn)[0]["id"]
+        admin = _client(full_app, full_db_conn)
+        _post(admin, f"/franchise/requests/{req_id}/approve")
+        html = _post(admin, f"/franchise/requests/{req_id}/approve").get_data(as_text=True)
+        assert "has already been approved" in html and len(_invoices(full_db_conn)) == 1
+
+    def test_rejecting_needs_a_reason_and_the_manager_sees_it(self, full_app, full_db_conn, branch_id, setup_data):
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        self._submit(manager, setup_data, idli="2")
+        req_id = self._requests(full_db_conn)[0]["id"]
+        admin = _client(full_app, full_db_conn)
+        assert "reason is required" in _post(admin, f"/franchise/requests/{req_id}/reject", reason="  ").get_data(as_text=True)
+        assert svc.get_request(full_db_conn, req_id)["status"] == "PENDING"
+        assert "REQ-0001 rejected" in _post(admin, f"/franchise/requests/{req_id}/reject", reason="Too much idli").get_data(as_text=True)
+        assert _invoices(full_db_conn) == []
+        page = manager.get("/franchise").get_data(as_text=True)
+        assert "Rejected" in page and "Too much idli" in page
+        assert "Waiting for your approval" not in admin.get("/franchise").get_data(as_text=True)
+
+    def test_a_manager_can_withdraw_their_own_pending_request_but_not_someone_elses(self, full_app, full_db_conn, branch_id, setup_data):
+        mine = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        other = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        self._submit(mine, setup_data, idli="2")
+        req_id = self._requests(full_db_conn)[0]["id"]
+        assert other.post(f"/franchise/requests/{req_id}/cancel", data={"_csrf_token": csrf_token(other)}).status_code == 403
+        assert svc.get_request(full_db_conn, req_id)["status"] == "PENDING"
+        assert "REQ-0001 withdrawn" in _post(mine, f"/franchise/requests/{req_id}/cancel").get_data(as_text=True)
+        assert svc.get_request(full_db_conn, req_id)["status"] == "CANCELLED"
+        assert "has already been cancelled" in _post(_client(full_app, full_db_conn), f"/franchise/requests/{req_id}/approve").get_data(as_text=True)
+
+    def test_a_manager_cannot_approve_or_reject(self, full_app, full_db_conn, branch_id, setup_data):
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        self._submit(manager, setup_data, idli="2")
+        req_id = self._requests(full_db_conn)[0]["id"]
+        for action, data in (("approve", {}), ("reject", {"reason": "no"})):
+            resp = manager.post(f"/franchise/requests/{req_id}/{action}", data={"_csrf_token": csrf_token(manager), **data})
+            assert resp.status_code == 302
+        assert svc.get_request(full_db_conn, req_id)["status"] == "PENDING" and _invoices(full_db_conn) == []
+
+    @pytest.mark.parametrize("role", ["KITCHEN", "STORE", "VIEWER", "DEPARTMENT_LEAD"])
+    def test_nobody_else_can_submit_or_decide(self, full_app, full_db_conn, branch_id, setup_data, role):
+        client = _client(full_app, full_db_conn, role, branch_id)
+        resp = client.post("/franchise/requests", data={"_csrf_token": csrf_token(client), "franchiseId": setup_data["outlet"],
+                                                        "shipmentId": setup_data["morning"], f"kg_{setup_data['idli']}": "2"})
+        assert resp.status_code in (302, 403) and self._requests(full_db_conn) == []
+
+    def test_a_bad_request_is_refused_like_a_bad_transfer(self, full_app, full_db_conn, branch_id, setup_data):
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        assert "at least one dish" in self._submit(manager, setup_data).get_data(as_text=True)
+        assert "Kg must be a number" in self._submit(manager, setup_data, idli="abc").get_data(as_text=True)
+        assert "not in this outlet" in self._submit(manager, setup_data, t_kesari="1").get_data(as_text=True)
+        assert self._requests(full_db_conn) == []
+
+    def test_approving_after_the_outlet_was_removed_is_refused_cleanly(self, full_app, full_db_conn, branch_id, setup_data):
+        self._submit(_client(full_app, full_db_conn, "MANAGER", branch_id), setup_data, idli="2")
+        req_id = self._requests(full_db_conn)[0]["id"]
+        svc.remove_outlet(full_db_conn, setup_data["outlet"])
+        html = _post(_client(full_app, full_db_conn), f"/franchise/requests/{req_id}/approve").get_data(as_text=True)
+        assert "has been removed" in html and _invoices(full_db_conn) == []
+        assert svc.get_request(full_db_conn, req_id)["status"] == "PENDING"
+
+    def test_request_numbers_count_up_and_an_admins_direct_transfer_needs_no_approval(self, full_app, full_db_conn, branch_id, setup_data):
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        self._submit(manager, setup_data, idli="1")
+        self._submit(manager, setup_data, sambar="1")
+        assert [r["requestNumber"] for r in self._requests(full_db_conn)] == ["REQ-0001", "REQ-0002"]
+        _transfer(_client(full_app, full_db_conn), setup_data, idli="3")
+        assert len(_invoices(full_db_conn)) == 1 and svc.pending_request_count(full_db_conn) == 2
+
+    def test_past_requests_are_kept_for_the_admin(self, full_app, full_db_conn, branch_id, setup_data):
+        manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
+        self._submit(manager, setup_data, idli="1")
+        req_id = self._requests(full_db_conn)[0]["id"]
+        admin = _client(full_app, full_db_conn)
+        _post(admin, f"/franchise/requests/{req_id}/reject", reason="Not needed today")
+        assert "Past requests (1)" in admin.get("/franchise").get_data(as_text=True)

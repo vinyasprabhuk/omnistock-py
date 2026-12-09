@@ -1,5 +1,7 @@
 """Franchise Transfer tab (/franchise) -- send dishes by the kg to a franchise
-outlet in a shipment, generate its invoice and track whether it has been paid --
+outlet in a shipment, generate its invoice and track whether it has been paid.
+Admin transfers directly; a Manager submits a request that an Admin approves (which
+generates the invoice) or rejects --
 and the admin setup page for outlets, each outlet's dishes with their food cost,
 shipments and the business GST number (/admin/franchise)."""
 from __future__ import annotations
@@ -38,6 +40,7 @@ def index():
     outlet = svc.get_outlet(conn, request.args.get("franchiseId", ""))
     days = _days_arg()
     payment = request.args.get("payment", "")
+    is_admin = g.user["role"] == "ADMIN"
     return render_template(
         "franchise/index.html", outlets=svc.list_outlets(conn), outlet=outlet,
         dishes=svc.list_dishes(conn, outlet["id"]) if outlet else [], shipments=shipments, shipment_id=shipment_id,
@@ -45,12 +48,15 @@ def index():
         summary=svc.payment_summary(conn, days), summary_days=svc.SUMMARY_DAYS,
         gst_rates=svc.GST_RATES, gst_labels=svc.GST_LABELS, today=today_key(),
         kitchen_whatsapp=svc.get_kitchen_whatsapp(conn),
-        deleted_invoices=svc.list_deleted_invoices(conn) if g.user["role"] == "ADMIN" else [],
+        deleted_invoices=svc.list_deleted_invoices(conn) if is_admin else [],
+        pending_requests=svc.list_requests(conn, status=svc.REQ_PENDING) if is_admin else [],
+        past_requests=(svc.list_requests(conn, exclude_pending=True, limit=20) if is_admin else []),
+        my_requests=(svc.list_requests(conn, user_id=g.user["id"], limit=20) if not is_admin else []),
     )
 
 
 @bp.route("/transfer", methods=["POST"])
-@require_write
+@require_role("ADMIN")
 def transfer():
     try:
         invoice_id = svc.create_invoice(
@@ -67,6 +73,71 @@ def transfer():
     return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
 
 
+@bp.route("/requests", methods=["POST"])
+@require_role("ADMIN", "MANAGER")
+def submit_request():
+    """A Manager's transfer: saved for an Admin to approve; no invoice yet."""
+    try:
+        request_id = svc.create_request(
+            g.conn, g.user["id"], request.form.get("franchiseId", ""), request.form.get("shipmentId", ""),
+            request.form.get("invoiceDate", ""), request.form.get("gst", "0"), _prefixed("kg_"),
+        )
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("franchise.index", franchiseId=request.form.get("franchiseId", ""),
+                                shipmentId=request.form.get("shipmentId", "")))
+    submitted = svc.get_request(g.conn, request_id)
+    flash(f"{submitted['requestNumber']} for {submitted['franchiseName']} is sent for approval. The invoice is "
+          f"generated once an admin approves it.", "success")
+    return redirect(url_for("franchise.index"))
+
+
+@bp.route("/requests/<request_id>/approve", methods=["POST"])
+@require_role("ADMIN")
+def approve_request(request_id: str):
+    try:
+        invoice_id = svc.approve_request(g.conn, request_id, g.user["id"])
+    except LookupError:
+        abort(404)
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("franchise.index"))
+    inv = svc.get_invoice(g.conn, invoice_id)
+    flash(f"Approved. Invoice {inv['invoiceNumber']} generated for {inv['franchiseName']}: Shipped, Unpaid. "
+          f"You can share the indent on WhatsApp below.", "success")
+    return redirect(url_for("franchise.invoice", invoice_id=invoice_id))
+
+
+@bp.route("/requests/<request_id>/reject", methods=["POST"])
+@require_role("ADMIN")
+def reject_request(request_id: str):
+    try:
+        rejected = svc.reject_request(g.conn, request_id, g.user["id"], request.form.get("reason"))
+    except LookupError:
+        abort(404)
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("franchise.index"))
+    flash(f"{rejected['requestNumber']} rejected.", "success")
+    return redirect(url_for("franchise.index"))
+
+
+@bp.route("/requests/<request_id>/cancel", methods=["POST"])
+@require_role("ADMIN", "MANAGER")
+def cancel_request(request_id: str):
+    try:
+        cancelled = svc.cancel_request(g.conn, request_id, g.user["id"], g.user["role"] == "ADMIN")
+    except LookupError:
+        abort(404)
+    except PermissionError:
+        abort(403)
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("franchise.index"))
+    flash(f"{cancelled['requestNumber']} withdrawn.", "success")
+    return redirect(url_for("franchise.index"))
+
+
 @bp.route("/invoices/<invoice_id>", methods=["GET"])
 @require_write
 def invoice(invoice_id: str):
@@ -79,7 +150,7 @@ def invoice(invoice_id: str):
 
 
 @bp.route("/invoices/<invoice_id>/edit", methods=["GET", "POST"])
-@require_write
+@require_role("ADMIN")
 def edit(invoice_id: str):
     conn = g.conn
     inv = svc.get_invoice(conn, invoice_id)
