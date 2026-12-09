@@ -1,8 +1,79 @@
 {% extends "base.html" %}
 {% block title %}Franchise Transfer - {{ branding.appName }}{% endblock %}
+{% macro request_block(r, admin_actions) %}
+<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+  <div class="flex-row" style="justify-content:space-between;align-items:center;">
+    <div>
+      <strong>{{ r.requestNumber }}</strong> &middot; {{ r.franchiseName }} &middot; {{ r.shipmentName }}
+      <span class="text-muted"> &middot; for {{ r.requestDate }}{% if r.requestedByName %} &middot; asked by {{ r.requestedByName }}{% endif %}</span>
+    </div>
+    <div>
+      {% if r.status == 'PENDING' %}<span class="badge badge-warning">Waiting for approval</span>
+      {% elif r.status == 'APPROVED' %}<span class="badge badge-success">Approved</span>
+      {% elif r.status == 'REJECTED' %}<span class="badge badge-danger">Rejected</span>
+      {% else %}<span class="badge badge-muted">Withdrawn</span>{% endif %}
+    </div>
+  </div>
+  <div class="table-wrap" style="margin-top:8px;">
+    <table>
+      <thead><tr><th>Dish</th><th class="num">Kg</th><th class="num">Cost per kg</th><th class="num">Amount</th></tr></thead>
+      <tbody>
+        {% for l in r.lines %}
+        <tr><td>{{ l.dishName }}</td><td class="num">{{ l.qtyKg | fmt }}</td><td class="num">{{ l.ratePerKg | money_grouped }}</td><td class="num">{{ l.amount | money_grouped }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p style="margin:8px 0 0;text-align:right;">
+    <span class="text-muted">{{ r.kg | fmt }} kg &middot; GST {{ gst_labels[r.gstRate | int] if (r.gstRate | int) in gst_labels else r.gstRate }} &middot; </span>
+    <strong>{{ r.total | money_grouped }}</strong>
+  </p>
+  {% if r.status == 'APPROVED' and r.invoiceId %}
+  <p style="margin:6px 0 0;" class="text-muted">Invoice <a href="{{ url_for('franchise.invoice', invoice_id=r.invoiceId) }}">{{ r.invoiceNumber }}</a> generated{% if r.decidedByName %} by {{ r.decidedByName }}{% endif %}.</p>
+  {% elif r.status == 'REJECTED' %}
+  <p style="margin:6px 0 0;" class="text-muted">Rejected{% if r.decidedByName %} by {{ r.decidedByName }}{% endif %}: {{ r.rejectReason }}</p>
+  {% endif %}
+  {% if r.status == 'PENDING' %}
+  <div class="flex-row" style="margin-top:10px;align-items:flex-end;">
+    {% if admin_actions %}
+    <form method="post" action="{{ url_for('franchise.approve_request', request_id=r.id) }}" style="margin:0;">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="btn btn-primary">Approve &amp; generate invoice</button>
+    </form>
+    <form method="post" action="{{ url_for('franchise.reject_request', request_id=r.id) }}" class="flex-row" style="margin:0;align-items:flex-end;">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label class="field" style="width:auto;margin:0;"><span>Reason for rejecting</span><input type="text" name="reason" required maxlength="300" style="width:240px;"></label>
+      <button type="submit" class="btn btn-danger">Reject</button>
+    </form>
+    {% endif %}
+    {% if admin_actions or r.requestedById == current_user.id %}
+    <form method="post" action="{{ url_for('franchise.cancel_request', request_id=r.id) }}" style="margin:0;margin-left:auto;" onsubmit="return confirm('Withdraw {{ r.requestNumber }}?');">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="btn btn-sm">Withdraw</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endmacro %}
 {% block content %}
 <h1>Franchise Transfer</h1>
-<p class="text-muted">Enter the kg of each dish going to a franchise outlet. The cost comes from <a href="{{ url_for('franchise_admin.setup') }}">Franchise Setup</a>.</p>
+<p class="text-muted">Enter the kg of each dish going to a franchise outlet. The cost comes from <a href="{{ url_for('franchise_admin.setup') }}">Franchise Setup</a>.{% if current_user.role != 'ADMIN' %} An admin approves a transfer before its invoice is generated.{% endif %}</p>
+
+{% if current_user.role == 'ADMIN' and pending_requests %}
+<div class="card" style="max-width:820px;border-color:var(--warning);">
+  <h2 style="margin-bottom:0;">Waiting for your approval ({{ pending_requests | length }})</h2>
+  <p class="text-muted" style="margin:4px 0 0;">Approving generates the invoice exactly as requested. You can then share the indent on WhatsApp from the invoice.</p>
+  {% for r in pending_requests %}{{ request_block(r, true) }}{% endfor %}
+</div>
+{% endif %}
+
+{% if current_user.role != 'ADMIN' and my_requests %}
+<div class="card" style="max-width:820px;">
+  <h2 style="margin-bottom:0;">Your requests</h2>
+  {% for r in my_requests %}{{ request_block(r, false) }}{% endfor %}
+</div>
+{% endif %}
 
 <div class="card" style="max-width:820px;">
   <form method="get" class="flex-row" style="justify-content:space-between;align-items:flex-end;">
@@ -66,7 +137,7 @@
   {% else %}<p class="text-muted">Ask an admin to add them in Admin &gt; Franchise Setup.</p>{% endif %}
 </div>
 {% elif outlet %}
-<form method="post" action="{{ url_for('franchise.transfer') }}" data-franchise-form data-outlet="{{ outlet.name }}" data-location="{{ outlet.location }}" class="card" style="max-width:820px;">
+<form method="post" action="{{ url_for('franchise.transfer') if current_user.role == 'ADMIN' else url_for('franchise.submit_request') }}" data-franchise-form data-outlet="{{ outlet.name }}" data-location="{{ outlet.location }}" class="card" style="max-width:820px;">
   <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="franchiseId" value="{{ outlet.id }}">
   <div class="flex-row" style="align-items:flex-end;margin-bottom:14px;">
@@ -112,9 +183,14 @@
   </div>
 
   <div class="flex-row" style="margin-top:16px;">
+    {% if current_user.role == 'ADMIN' %}
     <button type="submit" class="btn btn-primary">Transfer &amp; Generate Invoice</button>
     <button type="button" class="btn btn-whatsapp js-whatsapp" data-number="{{ kitchen_whatsapp }}">Share on WhatsApp</button>
     <span class="text-muted js-whatsapp-note" style="font-size:0.85rem;" role="status"></span>
+    {% else %}
+    <button type="submit" class="btn btn-primary">Submit for approval</button>
+    <span class="text-muted" style="font-size:0.85rem;">An admin approves it, then the invoice is generated and the indent can be shared on WhatsApp.</span>
+    {% endif %}
   </div>
 </form>
 {% endif %}
@@ -152,7 +228,7 @@
           <td><span class="badge badge-success">{{ i.status | title }}</span></td>
           <td>{% if i.paymentStatus == 'PAID' %}<span class="badge badge-success">Paid{% if i.paidOn %} {{ i.paidOn }}{% endif %}</span>
             {% else %}<span class="badge badge-danger">Unpaid &middot; {{ i.daysUnpaid }}d</span>{% endif %}</td>
-          <td><a href="{{ url_for('franchise.edit', invoice_id=i.id) }}" class="btn btn-sm">Edit</a></td>
+          <td>{% if current_user.role == 'ADMIN' %}<a href="{{ url_for('franchise.edit', invoice_id=i.id) }}" class="btn btn-sm">Edit</a>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -188,6 +264,15 @@
         </tbody>
       </table>
     </div>
+  </details>
+</div>
+{% endif %}
+
+{% if current_user.role == 'ADMIN' and past_requests %}
+<div class="card">
+  <details>
+    <summary style="cursor:pointer;font-weight:700;">Past requests ({{ past_requests | length }})</summary>
+    {% for r in past_requests %}{{ request_block(r, false) }}{% endfor %}
   </details>
 </div>
 {% endif %}

@@ -183,7 +183,15 @@ def create_app(config_object: str = "config.Config") -> Flask:
                 approved_count = len(get_approved_requirements(g.conn, g.user))
             except sqlite3.OperationalError:
                 pass
+        pending_transfers = 0
+        if getattr(g, "conn", None) and user and user["role"] == "ADMIN":
+            try:
+                from app.services.franchise import pending_request_count
+                pending_transfers = pending_request_count(g.conn)
+            except sqlite3.OperationalError:
+                pass
         return {
+            "pending_transfer_count": pending_transfers,
             "branding": branding,
             "current_user": getattr(g, "user", None),
             "csrf_token": get_csrf_token,

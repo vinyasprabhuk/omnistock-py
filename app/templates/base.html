@@ -46,6 +46,7 @@
               {{ entry.label }}
               {% if entry.href == '/requirements' and pending_requirement_count %}<span class="badge badge-danger" style="margin-left:5px;">{{ pending_requirement_count }}</span>{% endif %}
               {% if entry.href == '/requirements' and approved_requirement_count %}<span class="badge badge-warning" style="margin-left:5px;" title="Approved, awaiting Issue">{{ approved_requirement_count }}</span>{% endif %}
+              {% if entry.href == '/franchise' and pending_transfer_count %}<span class="badge badge-danger" style="margin-left:5px;" title="Transfers waiting for your approval">{{ pending_transfer_count }}</span>{% endif %}
             </a>
           {% else %}
             {% set ns = namespace(active=false) %}
@@ -75,6 +76,7 @@
             {{ link.label }}
             {% if link.href == '/requirements' and pending_requirement_count %}<span class="badge badge-danger" style="margin-left:5px;">{{ pending_requirement_count }}</span>{% endif %}
             {% if link.href == '/requirements' and approved_requirement_count %}<span class="badge badge-warning" style="margin-left:5px;" title="Approved, awaiting Issue">{{ approved_requirement_count }}</span>{% endif %}
+            {% if link.href == '/franchise' and pending_transfer_count %}<span class="badge badge-danger" style="margin-left:5px;" title="Transfers waiting for your approval">{{ pending_transfer_count }}</span>{% endif %}
           </a>
         {% endfor %}
       </nav>

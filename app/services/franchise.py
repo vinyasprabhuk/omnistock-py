@@ -12,6 +12,11 @@ invoice with status SHIPPED and payment UNPAID, which is marked paid once the
 money is received. Afterwards an invoice can only have items removed or added
 (at today's cost) -- the rate of a line already on it never changes.
 
+Transfers need an Admin's approval. Admin can transfer directly; a Manager submits a
+request (outlet, shipment, kg per dish, priced at that moment) that sits PENDING until an
+Admin approves it -- which generates the invoice from exactly what was requested -- or
+rejects it with a reason. Only an approved/generated invoice can be shared on WhatsApp.
+
 A franchisee login (role FRANCHISEE) is tied to one outlet and sees only that
 outlet's shipments on the Shipments dashboard.
 
@@ -38,6 +43,7 @@ GST_RATES = (0, 5, 18)
 GST_LABELS = {0: "No GST", 5: "5%", 18: "18%"}
 STATUS_SHIPPED = "SHIPPED"
 STATUS_DELETED = "DELETED"
+REQ_PENDING, REQ_APPROVED, REQ_REJECTED, REQ_CANCELLED = "PENDING", "APPROVED", "REJECTED", "CANCELLED"
 UNPAID = "UNPAID"
 PAID = "PAID"
 SUMMARY_DAYS = (7, 15, 30, 60, 90)
@@ -115,6 +121,40 @@ CREATE TABLE IF NOT EXISTS FranchiseInvoice (
     updatedAt TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS FranchiseInvoice_date_idx ON FranchiseInvoice(invoiceDate);
+
+CREATE TABLE IF NOT EXISTS FranchiseRequest (
+    id TEXT PRIMARY KEY,
+    requestNumber TEXT NOT NULL UNIQUE,
+    franchiseId TEXT NOT NULL REFERENCES Franchise(id),
+    franchiseName TEXT NOT NULL,
+    shipmentId TEXT NOT NULL REFERENCES FranchiseShipment(id),
+    shipmentName TEXT NOT NULL,
+    requestDate TEXT NOT NULL,
+    gstRate REAL NOT NULL DEFAULT 0,
+    subtotal REAL NOT NULL DEFAULT 0,
+    gstAmount REAL NOT NULL DEFAULT 0,
+    total REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    requestedById TEXT REFERENCES User(id),
+    requestedAt TEXT NOT NULL,
+    decidedById TEXT REFERENCES User(id),
+    decidedAt TEXT,
+    rejectReason TEXT,
+    invoiceId TEXT REFERENCES FranchiseInvoice(id)
+);
+CREATE INDEX IF NOT EXISTS FranchiseRequest_status_idx ON FranchiseRequest(status);
+
+CREATE TABLE IF NOT EXISTS FranchiseRequestLine (
+    id TEXT PRIMARY KEY,
+    requestId TEXT NOT NULL REFERENCES FranchiseRequest(id) ON DELETE CASCADE,
+    dishId TEXT REFERENCES FranchiseDish(id),
+    dishName TEXT NOT NULL,
+    qtyKg REAL NOT NULL,
+    ratePerKg REAL NOT NULL,
+    amount REAL NOT NULL,
+    sortOrder INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS FranchiseRequestLine_request_idx ON FranchiseRequestLine(requestId);
 
 CREATE TABLE IF NOT EXISTS FranchiseInvoiceLine (
     id TEXT PRIMARY KEY,
@@ -629,9 +669,9 @@ def _days_since(date_key: str) -> int:
     return (parse_date_key(today_key()) - parse_date_key(date_key)).days
 
 
-def create_invoice(conn, user_id, franchise_id, shipment_id, invoice_date, gst, quantities: dict[str, str]) -> str:
-    """quantities: {dishId: kg-text}, dishes from that outlet's own list. Returns the
-    new invoice id (status SHIPPED, payment UNPAID)."""
+def _price_transfer(conn, franchise_id, shipment_id, invoice_date, gst, quantities: dict[str, str]) -> dict:
+    """Checks a transfer (outlet, shipment, date, GST, kg per dish from that outlet's own
+    list) and prices it at today's costs. Raises ValueError, fit to show, if anything is wrong."""
     ensure_schema(conn)
     outlet = get_outlet(conn, franchise_id)
     if outlet is None:
@@ -646,16 +686,24 @@ def create_invoice(conn, user_id, franchise_id, shipment_id, invoice_date, gst, 
         raise ValueError("Enter the kg for at least one dish.")
 
     dishes = {d["id"]: d for d in list_dishes(conn, outlet["id"])}
-    lines = []
+    picked = []
     for dish_id, kg in kgs.items():
         dish = dishes.get(dish_id)
         if dish is None:
             raise ValueError("One of the dishes is not in this outlet's list. Reload the page and try again.")
-        lines.append((dish, kg))
-    lines.sort(key=lambda pair: (pair[0]["sortOrder"], pair[0]["name"].lower()))
+        picked.append((dish, kg))
+    picked.sort(key=lambda pair: (pair[0]["sortOrder"], pair[0]["name"].lower()))
 
-    amounts = [_money(kg * dish["costPerKg"]) for dish, kg in lines]
-    subtotal, gst_amount, total = _totals(amounts, gst_rate)
+    lines = [{"dishId": dish["id"], "dishName": dish["name"], "qtyKg": kg, "ratePerKg": dish["costPerKg"],
+              "amount": _money(kg * dish["costPerKg"]), "sortOrder": order} for order, (dish, kg) in enumerate(picked)]
+    subtotal, gst_amount, total = _totals([l["amount"] for l in lines], gst_rate)
+    return {"outlet": outlet, "shipment": dict(shipment), "gstRate": gst_rate, "date": date_key, "lines": lines,
+            "subtotal": subtotal, "gstAmount": gst_amount, "total": total}
+
+
+def _insert_invoice(conn, user_id, priced: dict) -> str:
+    """Writes an invoice (SHIPPED, UNPAID) from a priced transfer; the caller commits."""
+    outlet, shipment = priced["outlet"], priced["shipment"]
     invoice_id, now = new_id(), now_db()
     conn.execute(
         "INSERT INTO FranchiseInvoice (id, invoiceNumber, franchiseId, franchiseName, location, ownerName, companyName, "
@@ -664,16 +712,151 @@ def create_invoice(conn, user_id, franchise_id, shipment_id, invoice_date, gst, 
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (invoice_id, _next_invoice_number(conn), outlet["id"], outlet["name"], outlet["location"], outlet["ownerName"],
          outlet["companyName"], outlet["phone"], outlet["gstNumber"], get_supplier_gstin(conn), shipment["id"],
-         shipment["name"], date_key, gst_rate, subtotal, gst_amount, total, STATUS_SHIPPED, UNPAID, user_id, now, now),
+         shipment["name"], priced["date"], priced["gstRate"], priced["subtotal"], priced["gstAmount"], priced["total"],
+         STATUS_SHIPPED, UNPAID, user_id, now, now),
     )
-    for order, ((dish, kg), amount) in enumerate(zip(lines, amounts)):
+    for line in priced["lines"]:
         conn.execute(
             "INSERT INTO FranchiseInvoiceLine (id, invoiceId, dishId, dishName, qtyKg, ratePerKg, amount, sortOrder) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (new_id(), invoice_id, dish["id"], dish["name"], kg, dish["costPerKg"], amount, order),
+            (new_id(), invoice_id, line["dishId"], line["dishName"], line["qtyKg"], line["ratePerKg"], line["amount"],
+             line["sortOrder"]),
         )
+    return invoice_id
+
+
+def create_invoice(conn, user_id, franchise_id, shipment_id, invoice_date, gst, quantities: dict[str, str]) -> str:
+    """Admin's direct transfer: prices it and generates the invoice (status SHIPPED, payment
+    UNPAID) at once. Returns the new invoice id."""
+    priced = _price_transfer(conn, franchise_id, shipment_id, invoice_date, gst, quantities)
+    invoice_id = _insert_invoice(conn, user_id, priced)
     conn.commit()
     return invoice_id
+
+
+# --- Transfer requests (a Manager asks, an Admin approves) ---
+
+def _next_request_number(conn) -> str:
+    highest = 0
+    for row in conn.execute("SELECT requestNumber FROM FranchiseRequest WHERE requestNumber LIKE 'REQ-%'"):
+        tail = row["requestNumber"][4:]
+        if tail.isdigit():
+            highest = max(highest, int(tail))
+    return f"REQ-{highest + 1:04d}"
+
+
+def create_request(conn, user_id, franchise_id, shipment_id, request_date, gst, quantities: dict[str, str]) -> str:
+    """Saves a transfer for approval, priced as it is now; no invoice exists until an Admin
+    approves it. Returns the request id."""
+    priced = _price_transfer(conn, franchise_id, shipment_id, request_date, gst, quantities)
+    request_id = new_id()
+    conn.execute(
+        "INSERT INTO FranchiseRequest (id, requestNumber, franchiseId, franchiseName, shipmentId, shipmentName, requestDate, "
+        "gstRate, subtotal, gstAmount, total, status, requestedById, requestedAt) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (request_id, _next_request_number(conn), priced["outlet"]["id"], priced["outlet"]["name"],
+         priced["shipment"]["id"], priced["shipment"]["name"], priced["date"], priced["gstRate"], priced["subtotal"],
+         priced["gstAmount"], priced["total"], REQ_PENDING, user_id, now_db()),
+    )
+    for line in priced["lines"]:
+        conn.execute(
+            "INSERT INTO FranchiseRequestLine (id, requestId, dishId, dishName, qtyKg, ratePerKg, amount, sortOrder) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (new_id(), request_id, line["dishId"], line["dishName"], line["qtyKg"], line["ratePerKg"], line["amount"],
+             line["sortOrder"]),
+        )
+    conn.commit()
+    return request_id
+
+
+_REQUEST_SELECT = ("SELECT r.*, u.name AS requestedByName, d.name AS decidedByName, i.invoiceNumber AS invoiceNumber "
+                   "FROM FranchiseRequest r LEFT JOIN User u ON u.id = r.requestedById "
+                   "LEFT JOIN User d ON d.id = r.decidedById LEFT JOIN FranchiseInvoice i ON i.id = r.invoiceId ")
+
+
+def _with_lines(conn, requests: list[dict]) -> list[dict]:
+    for r in requests:
+        r["lines"] = [dict(l) for l in conn.execute(
+            "SELECT * FROM FranchiseRequestLine WHERE requestId = ? ORDER BY sortOrder", (r["id"],))]
+        r["kg"] = round(sum(l["qtyKg"] for l in r["lines"]), 3)
+    return requests
+
+
+def get_request(conn, request_id) -> dict | None:
+    ensure_schema(conn)
+    row = conn.execute(_REQUEST_SELECT + "WHERE r.id = ?", (request_id,)).fetchone()
+    return _with_lines(conn, [dict(row)])[0] if row else None
+
+
+def list_requests(conn, status: str | None = None, user_id: str | None = None, exclude_pending: bool = False,
+                  limit: int = 50) -> list[dict]:
+    """Newest first. status filters to one status; user_id to the requests one person made;
+    exclude_pending gives only the ones already decided or cancelled."""
+    ensure_schema(conn)
+    where, params = [], []
+    if status:
+        where.append("r.status = ?")
+        params.append(status)
+    if exclude_pending:
+        where.append("r.status != 'PENDING'")
+    if user_id:
+        where.append("r.requestedById = ?")
+        params.append(user_id)
+    rows = conn.execute(_REQUEST_SELECT + ("WHERE " + " AND ".join(where) + " " if where else "")
+                        + "ORDER BY r.requestedAt DESC, r.requestNumber DESC LIMIT ?", (*params, limit)).fetchall()
+    return _with_lines(conn, [dict(r) for r in rows])
+
+
+def pending_request_count(conn) -> int:
+    ensure_schema(conn)
+    return conn.execute("SELECT COUNT(*) c FROM FranchiseRequest WHERE status = 'PENDING'").fetchone()["c"]
+
+
+def _pending(conn, request_id) -> dict:
+    request = get_request(conn, request_id)
+    if request is None:
+        raise LookupError(request_id)
+    if request["status"] != REQ_PENDING:
+        raise ValueError(f"{request['requestNumber']} has already been {request['status'].lower()}.")
+    return request
+
+
+def approve_request(conn, request_id, admin_id) -> str:
+    """Generates the invoice from exactly what was requested (same kg, same rates and GST),
+    marks the request approved and returns the new invoice id."""
+    request = _pending(conn, request_id)
+    outlet = get_outlet(conn, request["franchiseId"])
+    if outlet is None:
+        raise ValueError(f"{request['franchiseName']} has been removed, so this can't be approved. Reject it instead.")
+    shipment = conn.execute("SELECT * FROM FranchiseShipment WHERE id = ?", (request["shipmentId"],)).fetchone()
+    priced = {"outlet": outlet, "shipment": dict(shipment), "gstRate": parse_gst(request["gstRate"]),
+              "date": request["requestDate"], "lines": request["lines"], "subtotal": request["subtotal"],
+              "gstAmount": request["gstAmount"], "total": request["total"]}
+    invoice_id = _insert_invoice(conn, admin_id, priced)
+    conn.execute("UPDATE FranchiseRequest SET status = ?, decidedById = ?, decidedAt = ?, invoiceId = ? WHERE id = ?",
+                 (REQ_APPROVED, admin_id, now_db(), invoice_id, request_id))
+    conn.commit()
+    return invoice_id
+
+
+def reject_request(conn, request_id, admin_id, reason: str | None) -> dict:
+    request = _pending(conn, request_id)
+    reason = _text(reason, "The reason", required=True, limit=300)
+    conn.execute("UPDATE FranchiseRequest SET status = ?, decidedById = ?, decidedAt = ?, rejectReason = ? WHERE id = ?",
+                 (REQ_REJECTED, admin_id, now_db(), reason, request_id))
+    conn.commit()
+    return request
+
+
+def cancel_request(conn, request_id, user_id, is_admin: bool = False) -> dict:
+    """Withdraws a pending request: its own maker may, and Admin may any."""
+    request = _pending(conn, request_id)
+    if not is_admin and request["requestedById"] != user_id:
+        raise PermissionError(request_id)
+    conn.execute("UPDATE FranchiseRequest SET status = ?, decidedById = ?, decidedAt = ? WHERE id = ?",
+                 (REQ_CANCELLED, user_id, now_db(), request_id))
+    conn.commit()
+    return request
 
 
 def _with_age(invoice: dict) -> dict:
