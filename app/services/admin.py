@@ -75,6 +75,17 @@ def add_item_alias(conn: sqlite3.Connection, item_id: str, alias: str) -> None:
     conn.commit()
 
 
+def remove_item_alias(conn: sqlite3.Connection, alias_id: str) -> str:
+    """Deletes one alias (a wrong one sends recipe lines to the wrong item).
+    Returns the alias text; raises LookupError if it does not exist."""
+    row = conn.execute("SELECT alias FROM ItemAlias WHERE id = ?", (alias_id,)).fetchone()
+    if row is None:
+        raise LookupError(alias_id)
+    conn.execute("DELETE FROM ItemAlias WHERE id = ?", (alias_id,))
+    conn.commit()
+    return row["alias"]
+
+
 def create_branch(conn: sqlite3.Connection, name: str) -> None:
     conn.execute(
         "INSERT INTO Branch (id, name, active, createdAt, updatedAt) VALUES (?, ?, 1, ?, ?)",
@@ -131,6 +142,44 @@ def create_user(conn: sqlite3.Connection, name: str, email: str, password: str,
     if role == "FRANCHISEE":
         franchise_service.link_user_to_outlet(conn, user_id, franchise_id)
     conn.commit()
+
+
+# Roles an existing login can be switched to. Department Lead and Franchisee need more than a
+# branch (a department / an outlet), so those are set up with Add User instead.
+SWITCHABLE_ROLES = ("ADMIN", "MANAGER", "STORE", "KITCHEN", "VIEWER")
+
+
+def update_user_role(conn: sqlite3.Connection, user_id: str, role: str, branch_id: str | None,
+                     acting_user_id: str | None = None) -> sqlite3.Row:
+    """Changes an active user's role (and branch; an ADMIN has none). Returns the user's row as
+    it was. Raises LookupError for an unknown or deactivated user, ValueError (fit to show) when
+    the change isn't allowed: your own role, the last admin, a role that needs more set-up, or
+    no branch. Takes effect on the user's next page load."""
+    user = conn.execute("SELECT * FROM User WHERE id = ? AND active = 1", (user_id,)).fetchone()
+    if user is None:
+        raise LookupError(user_id)
+    if role not in SWITCHABLE_ROLES:
+        raise ValueError("Choose Admin, Manager, Store, Kitchen or Viewer. Department Lead and Franchisee "
+                         "logins are made with Add User.")
+    if user_id == acting_user_id:
+        raise ValueError("You can't change your own role. Ask another admin.")
+    if user["role"] == "ADMIN" and role != "ADMIN":
+        others = conn.execute("SELECT COUNT(*) c FROM User WHERE role = 'ADMIN' AND active = 1 AND id != ?",
+                              (user_id,)).fetchone()["c"]
+        if others == 0:
+            raise ValueError("This is the last admin, so it can't be changed. Make another admin first.")
+    if role != "ADMIN":
+        if not branch_id or conn.execute("SELECT 1 FROM Branch WHERE id = ? AND active = 1", (branch_id,)).fetchone() is None:
+            raise ValueError("Choose a branch for this role.")
+    conn.execute(
+        "UPDATE User SET role = ?, branchId = ?, departmentId = NULL, updatedAt = ? WHERE id = ?",
+        (role, None if role == "ADMIN" else branch_id, now_db(), user_id),
+    )
+    from app.services import franchise as franchise_service
+    franchise_service.ensure_schema(conn)
+    conn.execute("DELETE FROM FranchiseUser WHERE userId = ?", (user_id,))  # no longer a franchisee
+    conn.commit()
+    return user
 
 
 def deactivate_user(conn: sqlite3.Connection, user_id: str) -> None:
