@@ -44,7 +44,7 @@
   <h2>Users ({{ users | length }})</h2>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Branch</th><th>Department</th><th>Franchise outlet</th><th>Reset Password</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Branch</th><th>Department</th><th>Franchise outlet</th><th>Change role</th><th>Reset Password</th><th></th></tr></thead>
       <tbody>
         {% for u in users %}
         <tr>
@@ -54,6 +54,22 @@
           <td>{{ u.branchName or ('—' if u.role == 'FRANCHISEE' else '— (all branches)') }}</td>
           <td>{{ u.departmentName or '—' }}</td>
           <td>{{ u.franchiseName or '—' }}</td>
+          <td>
+            {% if u.id == current_user.id %}<span class="text-muted">(you)</span>{% else %}
+            <form method="post" action="{{ url_for('admin.users_change_role', user_id=u.id) }}" class="flex-row" style="gap:4px;">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+              <select name="role" aria-label="Role of {{ u.name }}" style="width:auto;">
+                {% if u.role not in switchable_roles %}<option value="" selected disabled>{{ u.role }}</option>{% endif %}
+                {% for r in switchable_roles %}<option value="{{ r }}" {{ 'selected' if r == u.role else '' }}>{{ r }}</option>{% endfor %}
+              </select>
+              <select name="branchId" aria-label="Branch of {{ u.name }}" style="width:auto;">
+                <option value="">(none &mdash; ADMIN)</option>
+                {% for b in branches %}<option value="{{ b.id }}" {{ 'selected' if b.id == u.branchId else '' }}>{{ b.name }}</option>{% endfor %}
+              </select>
+              <button type="submit" class="btn btn-sm">Save</button>
+            </form>
+            {% endif %}
+          </td>
           <td>
             <form method="post" action="{{ url_for('admin.users_reset_password', user_id=u.id) }}" class="flex-row" style="gap:4px;">
               <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">

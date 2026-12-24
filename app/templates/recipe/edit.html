@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ recipe.name }} - {{ branding.appName }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('recipe.index') }}">&larr; Back to Recipe</a></p>
+<h1>Edit {{ recipe.name }}</h1>
+<p class="text-muted">Change which item a line uses, change its quantity, remove a line or add one. Quantities are in the item's own unit (Kg or Litre), for the full batch. Nothing is saved until you press Save.</p>
+
+<form method="post" action="{{ url_for('recipe.save_edit', recipe_id=recipe.id) }}" class="card">
+  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Item</th><th>Qty (full batch)</th><th>Unit</th><th>Remove</th></tr></thead>
+      <tbody>
+        {% for line in lines %}
+        <tr>
+          {% if line.subRecipeId %}
+          <td>{{ line.rawIngredientName }} <span class="text-muted">(another recipe)</span></td>
+          <td>{{ '%.3f' | format(line.qty) }}</td>
+          <td></td>
+          {% else %}
+          <td>
+            <select name="item_{{ line.id }}" aria-label="Item for {{ line.rawIngredientName }}">
+              {% if not line.itemId %}<option value="">No item match &mdash; {{ line.rawIngredientName }}</option>{% endif %}
+              {% for it in items %}
+              <option value="{{ it.id }}" {{ 'selected' if it.id == line.itemId else '' }}>{{ it.name }} ({{ it.unit }})</option>
+              {% endfor %}
+            </select>
+          </td>
+          <td><input type="number" name="qty_{{ line.id }}" step="any" min="0" value="{{ ('%.3f' | format(line.qty)) if line.itemId else line.rawQtyValue }}" style="width:110px;" aria-label="Quantity for {{ line.rawIngredientName }}"></td>
+          <td class="text-muted">{{ line.itemUnit or line.rawQtyUnit }}</td>
+          {% endif %}
+          <td><input type="checkbox" name="remove_{{ line.id }}" value="1" aria-label="Remove {{ line.rawIngredientName }}"></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h2 style="margin-top:16px;">Add lines</h2>
+  <div class="table-wrap">
+    <table>
+      <tbody>
+        {% for n in new_slots %}
+        <tr>
+          <td>
+            <select name="new_item_{{ n }}" aria-label="New line {{ n }} item">
+              <option value="">&mdash; pick an item &mdash;</option>
+              {% for it in items %}<option value="{{ it.id }}">{{ it.name }} ({{ it.unit }})</option>{% endfor %}
+            </select>
+          </td>
+          <td><input type="number" name="new_qty_{{ n }}" step="any" min="0" placeholder="qty" style="width:110px;" aria-label="New line {{ n }} quantity"></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h2 style="margin-top:16px;">Batch size</h2>
+  <label class="field" style="max-width:260px;"><span>Full batch makes (kg)</span>
+    <input type="number" name="kg" step="any" min="0" placeholder="{{ recipe.servesVolumeLitre or 'not set' }}">
+  </label>
+  <p class="text-muted" style="margin-top:0;">Leave empty to keep the current batch size{% if recipe.servesVolumeLitre %} ({{ recipe.servesVolumeLitre }} kg){% endif %}.</p>
+
+  <div class="flex-row" style="gap:8px;margin-top:12px;">
+    <button type="submit" class="btn btn-primary">Save</button>
+    <a href="{{ url_for('recipe.index') }}" class="btn btn-secondary">Cancel</a>
+  </div>
+</form>
+{% endblock %}

@@ -44,6 +44,13 @@
       </tbody>
     </table>
   </div>
+  <div class="flex-row" style="padding:0 14px 10px;gap:8px;">
+  <a href="{{ url_for('recipe.edit', recipe_id=r.recipeId) }}" class="btn btn-sm">Edit recipe</a>
+  <form method="post" action="{{ url_for('recipe.delete', recipe_id=r.recipeId) }}" onsubmit="return confirm('Delete {{ r.name | e }} and all its ingredient lines?');">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-sm">Delete recipe</button>
+  </form>
+  </div>
 </details>
 {% endmacro %}
 {% block content %}

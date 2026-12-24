@@ -8,7 +8,8 @@ from flask import Blueprint, flash, g, jsonify, redirect, render_template, reque
 
 from app.security import require_write
 from app.services.recipe_loader import load_recipes_from_docx, rematch_unmatched_lines
-from app.services.recipe_scaling import recipe_yields, scale_recipe, set_batch_kg
+from app.services.recipe_edit import NEW_LINE_SLOTS, active_items, apply_recipe_edit, recipe_for_edit
+from app.services.recipe_scaling import delete_recipe, recipe_yields, scale_recipe, set_batch_kg
 
 bp = Blueprint("recipe", __name__)
 
@@ -156,3 +157,41 @@ def set_yield(recipe_id: str):
     g.conn.commit()
     flash(f"Batch size saved: {kg:g} kg. This recipe can now be scaled by kg.", "success")
     return redirect(url_for("recipe.index"))
+
+
+@bp.route("/recipe/<recipe_id>/delete", methods=["POST"])
+@require_write
+def delete(recipe_id: str):
+    try:
+        name = delete_recipe(g.conn, recipe_id)
+    except LookupError:
+        flash("Recipe not found.", "error")
+        return redirect(url_for("recipe.index"))
+    flash(f"Deleted {name}. Upload the corrected recipe to add it back.", "success")
+    return redirect(url_for("recipe.index"))
+
+
+@bp.route("/recipe/<recipe_id>/edit", methods=["GET"])
+def edit(recipe_id: str):
+    data = recipe_for_edit(g.conn, recipe_id)
+    if data is None:
+        flash("Recipe not found.", "error")
+        return redirect(url_for("recipe.index"))
+    return render_template("recipe/edit.html", recipe=data["recipe"], lines=data["lines"],
+                           items=active_items(g.conn), new_slots=range(1, NEW_LINE_SLOTS + 1))
+
+
+@bp.route("/recipe/<recipe_id>/edit", methods=["POST"])
+@require_write
+def save_edit(recipe_id: str):
+    try:
+        result = apply_recipe_edit(g.conn, recipe_id, request.form)
+    except LookupError:
+        flash("Recipe not found.", "error")
+        return redirect(url_for("recipe.index"))
+    except ValueError as e:
+        flash(str(e), "error")
+        return redirect(url_for("recipe.edit", recipe_id=recipe_id))
+    parts = [f"{result[k]} {label}" for k, label in (("changed", "changed"), ("removed", "removed"), ("added", "added")) if result[k]]
+    flash("Recipe saved" + (": " + ", ".join(parts) + "." if parts else "."), "success")
+    return redirect(url_for("recipe.edit", recipe_id=recipe_id))

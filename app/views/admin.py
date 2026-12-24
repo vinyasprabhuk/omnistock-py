@@ -121,6 +121,17 @@ def items_add_alias(item_id: str):
     return redirect(url_for("admin.items", branchId=request.form.get("branchId")))
 
 
+@bp.route("/items/aliases/<alias_id>/delete", methods=["POST"])
+@require_role("ADMIN")
+def items_remove_alias(alias_id: str):
+    try:
+        alias = admin_service.remove_item_alias(g.conn, alias_id)
+        flash(f"Alias {alias} removed.", "success")
+    except LookupError:
+        flash("Alias not found.", "error")
+    return redirect(url_for("admin.items", branchId=request.form.get("branchId")))
+
+
 @bp.route("/items/<item_id>/deactivate", methods=["POST"])
 @require_role("ADMIN")
 def items_deactivate(item_id: str):
@@ -263,7 +274,8 @@ def users():
     branch_rows = [dict(r) for r in conn.execute("SELECT id, name FROM Branch WHERE active = 1 ORDER BY name ASC")]
     dept_rows = [dict(r) for r in conn.execute("SELECT id, name FROM Department WHERE active = 1 ORDER BY name ASC")]
     return render_template("admin/users.html", users=[dict(r) for r in user_rows], branches=branch_rows,
-                            departments=dept_rows, roles=ROLES, outlets=franchise_service.list_outlets(conn))
+                            departments=dept_rows, roles=ROLES, outlets=franchise_service.list_outlets(conn),
+                            switchable_roles=admin_service.SWITCHABLE_ROLES)
 
 
 @bp.route("/users/create", methods=["POST"])
@@ -280,6 +292,21 @@ def users_create():
         flash(str(e), "error")
         return redirect(url_for("admin.users"))
     flash("User created.", "success")
+    return redirect(url_for("admin.users"))
+
+
+@bp.route("/users/<user_id>/role", methods=["POST"])
+@require_role("ADMIN")
+def users_change_role(user_id: str):
+    try:
+        before = admin_service.update_user_role(
+            g.conn, user_id, request.form.get("role", ""), request.form.get("branchId") or None, g.user["id"])
+    except LookupError:
+        flash("That user no longer exists.", "error")
+    except ValueError as e:
+        flash(str(e), "error")
+    else:
+        flash(f"{before['name']} is now {request.form.get('role')}. It applies the next time they open a page.", "success")
     return redirect(url_for("admin.users"))
 
 
