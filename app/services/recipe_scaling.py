@@ -110,3 +110,17 @@ def set_batch_kg(conn: sqlite3.Connection, recipe_id: str, value: str | float) -
         raise ValueError(f"Batch size must be more than 0 and at most {MAX_BATCH_KG} kg.")
     conn.execute("UPDATE Recipe SET servesVolumeLitre = ?, updatedAt = ? WHERE id = ?", (kg, now_db(), recipe_id))
     return kg
+
+
+def delete_recipe(conn: sqlite3.Connection, recipe_id: str) -> str:
+    """Removes a recipe with its lines and aliases (so a corrected version can be
+    uploaded in its place). Returns the recipe's name; raises LookupError if unknown."""
+    recipe = conn.execute("SELECT name FROM Recipe WHERE id = ?", (recipe_id,)).fetchone()
+    if recipe is None:
+        raise LookupError(recipe_id)
+    conn.execute("UPDATE RecipeLine SET subRecipeId = NULL WHERE subRecipeId = ?", (recipe_id,))
+    conn.execute("DELETE FROM RecipeLine WHERE recipeId = ?", (recipe_id,))
+    conn.execute("DELETE FROM RecipeAlias WHERE recipeId = ?", (recipe_id,))
+    conn.execute("DELETE FROM Recipe WHERE id = ?", (recipe_id,))
+    conn.commit()
+    return recipe["name"]

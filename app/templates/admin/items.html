@@ -63,7 +63,7 @@
               <button type="submit" class="btn btn-sm">Set</button>
             </form>
           </td>
-          <td>{% for a in item.aliases %}<span class="badge badge-muted">{{ a.alias }}</span>{% endfor %}</td>
+          <td>{% for a in item.aliases %}<form method="post" action="{{ url_for('admin.items_remove_alias', alias_id=a.id) }}" style="display:inline;" onsubmit="return confirm('Remove the alias {{ a.alias | e }} from {{ item.name | e }}?');"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="branchId" value="{{ branch_id }}"><span class="badge badge-muted">{{ a.alias }} <button type="submit" title="Remove this alias" aria-label="Remove alias {{ a.alias }}" style="border:0;background:none;cursor:pointer;color:inherit;padding:0 0 0 4px;">&times;</button></span></form>{% endfor %}</td>
           <td>
             <form method="post" action="{{ url_for('admin.items_add_alias', item_id=item.id) }}" class="flex-row" style="gap:4px;">
               <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
