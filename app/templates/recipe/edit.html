@@ -26,7 +26,7 @@
               {% endfor %}
             </select>
           </td>
-          <td><input type="number" name="qty_{{ line.id }}" step="any" min="0" value="{{ ('%.3f' | format(line.qty)) if line.itemId else line.rawQtyValue }}" style="width:110px;" aria-label="Quantity for {{ line.rawIngredientName }}"></td>
+          <td><input type="number" name="qty_{{ line.id }}" step="any" min="0" value="{{ (line.qty | round(6)) if line.itemId else line.rawQtyValue }}" style="width:110px;" aria-label="Quantity for {{ line.rawIngredientName }}"></td>
           <td class="text-muted">{{ line.itemUnit or line.rawQtyUnit }}</td>
           {% endif %}
           <td><input type="checkbox" name="remove_{{ line.id }}" value="1" aria-label="Remove {{ line.rawIngredientName }}"></td>

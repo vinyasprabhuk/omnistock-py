@@ -69,8 +69,13 @@ def apply_recipe_edit(conn: sqlite3.Connection, recipe_id: str, form) -> dict:
             item = items.get(item_id)
             if item is None:
                 raise ValueError("Pick an item from the list.")
-            qty = _qty(qty_text, item["name"])
-            if item_id == line["itemId"] and math.isclose(qty, line["qty"], rel_tol=0, abs_tol=1e-9):
+            if not str(qty_text or "").strip():
+                if line["itemId"] is None:
+                    raise ValueError(f"{item['name']}: enter the quantity.")
+                qty = line["qty"]  # blank keeps the current quantity (e.g. only the item is changing)
+            else:
+                qty = _qty(qty_text, item["name"])
+            if item_id == line["itemId"] and math.isclose(qty, line["qty"], rel_tol=1e-6, abs_tol=1e-6):
                 continue
             conn.execute(
                 "UPDATE RecipeLine SET itemId = ?, qty = ?, rawIngredientName = ?, rawQtyValue = ?, rawQtyUnit = ?, "
