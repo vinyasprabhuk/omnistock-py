@@ -20,6 +20,12 @@ def fmt(n: float) -> str:
     return f"{n:.2f}"
 
 
+def line_qty(line: dict) -> str:
+    """An invoice or request line's quantity: dishes by the kg, grocery and utility items as a count."""
+    qty = fmt(line["qtyKg"])
+    return f"{qty} kg" if (line.get("kind") or "DISH") == "DISH" else qty
+
+
 def money(n: float) -> str:
     """Plain 2-decimal money, no thousands grouping -- Tracker/Inventory pages."""
     return f"₹{n:.2f}"

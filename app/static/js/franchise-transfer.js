@@ -14,6 +14,8 @@
   function recalc() {
     var subtotal = 0;
     form.querySelectorAll('.js-line').forEach(function (row) {
+      var cell = row.querySelector('.js-amount');
+      if (!cell) return; // an item that can't be priced has no amount box
       var box = row.querySelector('.js-kg');
       var removed = row.querySelector('.js-remove');
       // A box the user types into, or (on an existing invoice line) a fixed kg.
@@ -23,7 +25,7 @@
       if (isFinite(kg) && kg > 0 && !(removed && removed.checked)) {
         amount = round2(kg * rate);
       }
-      row.querySelector('.js-amount').textContent = amount ? money(amount) : '–';
+      cell.textContent = amount ? money(amount) : '–';
       row.classList.toggle('line-removed', !!(removed && removed.checked));
       subtotal += amount;
     });
@@ -44,12 +46,15 @@
     var kgText = function (n) { return String(parseFloat(n.toFixed(3))); };
     share.addEventListener('click', function () {
       var note = form.querySelector('.js-whatsapp-note');
-      var lines = [];
+      var dishes = [], grocery = [];
       form.querySelectorAll('.js-line').forEach(function (row) {
-        var kg = parseFloat(row.querySelector('.js-kg').value);
-        if (isFinite(kg) && kg > 0) lines.push([row.cells[0].textContent.trim(), kg]);
+        var box = row.querySelector('.js-kg');
+        if (!box) return;
+        var qty = parseFloat(box.value);
+        if (!isFinite(qty) || qty <= 0) return;
+        (row.dataset.unit === 'kg' ? dishes : grocery).push([row.cells[0].textContent.trim(), qty]);
       });
-      if (!lines.length) { note.textContent = 'Enter the kg for at least one dish first.'; return; }
+      if (!dishes.length && !grocery.length) { note.textContent = 'Enter a quantity for at least one item first.'; return; }
       note.textContent = '';
       var shipment = form.querySelector('input[name="shipmentId"]:checked');
       var d = (form.querySelector('input[name="invoiceDate"]').value || '').split('-');
@@ -58,8 +63,12 @@
       var total = 0;
       var text = ['*Indent - ' + (shipment ? shipment.nextElementSibling.textContent.trim() : 'Shipment') + '*',
                   'Outlet: ' + outlet, 'Date: ' + date, ''];
-      lines.forEach(function (l, i) { total += l[1]; text.push((i + 1) + '. ' + l[0] + ' - ' + kgText(l[1]) + ' kg'); });
-      text.push('', 'Total: ' + kgText(total) + ' kg');
+      dishes.forEach(function (l, i) { total += l[1]; text.push((i + 1) + '. ' + l[0] + ' - ' + kgText(l[1]) + ' kg'); });
+      if (dishes.length) text.push('', 'Total: ' + kgText(total) + ' kg');
+      if (grocery.length) {
+        text.push('', '*Grocery and utility items*');
+        grocery.forEach(function (l, i) { text.push((i + 1) + '. ' + l[0] + ' - ' + kgText(l[1])); });
+      }
       window.open('https://wa.me/' + (share.dataset.number || '') + '?text=' + encodeURIComponent(text.join('\n')), '_blank', 'noopener');
     });
   }

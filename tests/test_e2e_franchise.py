@@ -210,7 +210,7 @@ class TestTransferPage:
     def test_an_outlet_without_dishes_points_to_setup(self, full_app, full_db_conn, setup_data):
         empty = svc.create_outlet(full_db_conn, "Empty Outlet", "", "", "", "")
         html = _client(full_app, full_db_conn).get(f"/franchise?franchiseId={empty}").get_data(as_text=True)
-        assert "has no dishes set up yet" in html and "Transfer &amp; Generate Invoice" not in html
+        assert "has no dishes or items set up yet" in html and "Transfer &amp; Generate Invoice" not in html
 
     def test_asks_for_setup_when_nothing_is_configured(self, full_app, full_db_conn):
         html = _client(full_app, full_db_conn).get("/franchise").get_data(as_text=True)
@@ -272,12 +272,12 @@ class TestGenerateInvoice:
     @pytest.mark.parametrize("bad", ["abc", "-2", "nan", "1000000"])
     def test_bad_kg_is_refused_and_nothing_is_created(self, full_app, full_db_conn, setup_data, bad):
         html = _transfer(_client(full_app, full_db_conn), setup_data, idli=bad).get_data(as_text=True)
-        assert "Kg must be a number" in html
+        assert "Quantity must be a number" in html
         assert _invoices(full_db_conn) == []
 
     def test_needs_at_least_one_kg(self, full_app, full_db_conn, setup_data):
         html = _transfer(_client(full_app, full_db_conn), setup_data).get_data(as_text=True)
-        assert "Enter the kg for at least one dish" in html and _invoices(full_db_conn) == []
+        assert "Enter a quantity for at least one item" in html and _invoices(full_db_conn) == []
 
     def test_needs_a_real_outlet_shipment_gst_and_date(self, full_app, full_db_conn, setup_data):
         client = _client(full_app, full_db_conn)
@@ -866,8 +866,8 @@ class TestApprovalBeforeTransfer:
 
     def test_a_bad_request_is_refused_like_a_bad_transfer(self, full_app, full_db_conn, branch_id, setup_data):
         manager = _client(full_app, full_db_conn, "MANAGER", branch_id)
-        assert "at least one dish" in self._submit(manager, setup_data).get_data(as_text=True)
-        assert "Kg must be a number" in self._submit(manager, setup_data, idli="abc").get_data(as_text=True)
+        assert "at least one item" in self._submit(manager, setup_data).get_data(as_text=True)
+        assert "Quantity must be a number" in self._submit(manager, setup_data, idli="abc").get_data(as_text=True)
         assert "not in this outlet" in self._submit(manager, setup_data, t_kesari="1").get_data(as_text=True)
         assert self._requests(full_db_conn) == []
 

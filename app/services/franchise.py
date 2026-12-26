@@ -38,6 +38,7 @@ from urllib.parse import quote
 
 from app.dates import format_date_key, now_db, parse_date_key, shift_date_key, today_key
 from app.db import new_id
+from app.services.recipe_cost import recipe_costs
 
 GST_RATES = (0, 5, 18)
 GST_LABELS = {0: "No GST", 5: "5%", 18: "18%"}
@@ -50,6 +51,12 @@ SUMMARY_DAYS = (7, 15, 30, 60, 90)
 DEFAULT_SUMMARY_DAYS = 30
 MAX_KG = 100_000
 MAX_COST_PER_KG = 1_000_000
+MAX_MARGIN = 1_000
+DEFAULT_MARGIN = 23.0  # % added to a dish's recipe cost unless the admin sets another
+KIND_DISH, KIND_GROCERY = "DISH", "GROCERY"
+KINDS = (KIND_DISH, KIND_GROCERY)
+KIND_LABELS = {KIND_DISH: "Dishes", KIND_GROCERY: "Grocery and utility items"}
+_KEEP = object()  # "leave this field as it is" for update_dish
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS Franchise (
@@ -181,6 +188,11 @@ _ADDED_COLUMNS = (
     ("FranchiseInvoice", "paidOn", "TEXT"),
     ("FranchiseInvoice", "deletedAt", "TEXT"),
     ("FranchiseInvoice", "deletedById", "TEXT"),
+    ("FranchiseDish", "kind", "TEXT NOT NULL DEFAULT 'DISH'"),
+    ("FranchiseDish", "recipeId", "TEXT"),
+    ("FranchiseDish", "marginPct", "REAL NOT NULL DEFAULT 23"),
+    ("FranchiseInvoiceLine", "kind", "TEXT NOT NULL DEFAULT 'DISH'"),
+    ("FranchiseRequestLine", "kind", "TEXT NOT NULL DEFAULT 'DISH'"),
 )
 
 
@@ -325,23 +337,31 @@ def _kg_text(kg: float) -> str:
 
 
 def indent_message(outlet_name: str, location: str, shipment_name: str, date_key: str,
-                   lines: list[tuple[str, float]], invoice_number: str | None = None) -> str:
-    """The indent for the kitchen team: what to prepare and pack, by kg. No prices --
-    the kitchen doesn't need them. (static/js/franchise-transfer.js builds the same text
+                   lines: list[tuple], invoice_number: str | None = None) -> str:
+    """The indent for the kitchen team: what to prepare and pack -- dishes by the kg, grocery
+    and utility items by quantity. No prices -- the kitchen doesn't need them. Each line is
+    (name, qty) or (name, qty, kind). (static/js/franchise-transfer.js builds the same text
     from the form before an invoice exists; keep the two in step.)"""
     where = f"{outlet_name} - {location}" if location else outlet_name
     out = [f"*Indent - {shipment_name}*", f"Outlet: {where}", f"Date: {format_date_key(date_key)}"]
     if invoice_number:
         out.append(f"Invoice: {invoice_number}")
     out.append("")
-    out += [f"{n}. {name} - {_kg_text(kg)} kg" for n, (name, kg) in enumerate(lines, 1)]
-    out += ["", f"Total: {_kg_text(sum(kg for _, kg in lines))} kg"]
+    dishes = [l for l in lines if (l[2] if len(l) > 2 else KIND_DISH) == KIND_DISH]
+    grocery = [l for l in lines if len(l) > 2 and l[2] == KIND_GROCERY]
+    out += [f"{n}. {l[0]} - {_kg_text(l[1])} kg" for n, l in enumerate(dishes, 1)]
+    if dishes:
+        out += ["", f"Total: {_kg_text(sum(l[1] for l in dishes))} kg"]
+    if grocery:
+        out += ["", "*Grocery and utility items*"]
+        out += [f"{n}. {l[0]} - {_kg_text(l[1])}" for n, l in enumerate(grocery, 1)]
     return "\n".join(out)
 
 
 def invoice_indent_message(invoice: dict) -> str:
     return indent_message(invoice["franchiseName"], invoice["location"], invoice["shipmentName"], invoice["invoiceDate"],
-                          [(l["dishName"], l["qtyKg"]) for l in invoice["lines"]], invoice["invoiceNumber"])
+                          [(l["dishName"], l["qtyKg"], l.get("kind") or KIND_DISH) for l in invoice["lines"]],
+                          invoice["invoiceNumber"])
 
 
 def whatsapp_url(text: str, number: str | None = None) -> str:
@@ -501,44 +521,95 @@ def remove_outlet(conn, outlet_id) -> str:
 
 # --- Dishes (each outlet has its own list and its own cost) ---
 
-def list_dishes(conn: sqlite3.Connection, franchise_id: str) -> list[dict]:
+def _kind(value: str | None) -> str:
+    kind = (value or KIND_DISH).strip().upper()
+    if kind not in KINDS:
+        raise ValueError("Choose Dishes or Grocery and utility items.")
+    return kind
+
+
+def _price_dish(dish: dict, costs: dict) -> dict:
+    """Adds what a dish costs now. A dish tied to a recipe is priced from the recipe's
+    ingredient cost per kg plus its margin %; anything else uses its fixed price.
+    rate is None (with a reason in priceProblem) when it can't be priced."""
+    dish["recipeName"] = dish["recipeCostPerKg"] = dish["priceProblem"] = None
+    dish["recipeMissing"] = []
+    if dish.get("kind") == KIND_GROCERY or not dish.get("recipeId"):
+        dish["rate"] = dish["costPerKg"]
+        return dish
+    recipe = costs.get(dish["recipeId"])
+    if recipe is None:
+        dish["rate"], dish["priceProblem"] = None, "its recipe was deleted"
+        return dish
+    dish["recipeName"], dish["recipeMissing"] = recipe["name"], recipe["missing"]
+    if recipe["costPerKg"] is None:
+        dish["rate"], dish["priceProblem"] = None, f"the {recipe['name']} recipe has no batch size"
+        return dish
+    dish["recipeCostPerKg"] = recipe["costPerKg"]
+    margin = dish.get("marginPct")
+    dish["rate"] = _money(recipe["costPerKg"] * (1 + (DEFAULT_MARGIN if margin is None else margin) / 100))
+    return dish
+
+
+def list_dishes(conn: sqlite3.Connection, franchise_id: str, kind: str | None = None) -> list[dict]:
+    """An outlet's dishes and grocery/utility items (kind limits it to one of them), each with
+    its current rate."""
     ensure_schema(conn)
-    return [dict(r) for r in conn.execute(
+    rows = [dict(r) for r in conn.execute(
         "SELECT * FROM FranchiseDish WHERE active = 1 AND franchiseId = ? ORDER BY sortOrder, name COLLATE NOCASE",
         (franchise_id or "",))]
+    costs = recipe_costs(conn) if any(r["recipeId"] for r in rows) else {}
+    return [_price_dish(r, costs) for r in rows if kind is None or r["kind"] == kind]
 
 
-def _dish_fields(conn, franchise_id, name, cost, exclude_id=None) -> tuple[str, float]:
-    name = _text(name, "Dish name", required=True)
-    cost_value = _number(cost, "Food cost per kg", MAX_COST_PER_KG)
+def _dish_fields(conn, franchise_id, name, cost, exclude_id=None, kind=KIND_DISH, recipe_id=None, margin=None,
+                 keep_cost: float | None = None, keep_margin: float = DEFAULT_MARGIN) -> tuple[str, float, str, str | None, float]:
+    kind = _kind(kind)
+    recipe_id = (recipe_id or "").strip() or None
+    if kind == KIND_GROCERY:
+        recipe_id, margin = None, None
+    recipe = None
+    if recipe_id:
+        recipe = conn.execute("SELECT id, name FROM Recipe WHERE id = ?", (recipe_id,)).fetchone()
+        if recipe is None:
+            raise ValueError("Choose a recipe from the list.")
+    name = _text(name or (recipe["name"] if recipe else ""), "Dish name", required=True)
+    cost_value = _number(cost, "Food cost per kg" if kind == KIND_DISH else "Price", MAX_COST_PER_KG)
     if cost_value is None:
-        raise ValueError("Food cost per kg is required.")
+        if recipe is not None:
+            cost_value = keep_cost or 0.0  # priced from the recipe; the fixed price is only a reference
+        else:
+            raise ValueError("Food cost per kg is required." if kind == KIND_DISH else "Price is required.")
+    margin_value = _number(margin, "Margin %", MAX_MARGIN)
+    if margin_value is None:
+        margin_value = keep_margin  # blank: the default for a new dish, the current margin when editing
     clash = conn.execute(
         "SELECT id FROM FranchiseDish WHERE active = 1 AND franchiseId = ? AND lower(name) = lower(?) AND id != ?",
         (franchise_id, name, exclude_id or ""),
     ).fetchone()
     if clash:
         raise ValueError(f"{name} is already in this outlet's list.")
-    return name, cost_value
+    return name, cost_value, kind, recipe_id, margin_value
 
 
-def _insert_dish(conn, franchise_id, name, cost_value) -> str:
+def _insert_dish(conn, franchise_id, name, cost_value, kind=KIND_DISH, recipe_id=None, margin=DEFAULT_MARGIN) -> str:
     max_sort = conn.execute("SELECT MAX(sortOrder) FROM FranchiseDish WHERE franchiseId = ?", (franchise_id,)).fetchone()[0]
     dish_id, now = new_id(), now_db()
     conn.execute(
-        "INSERT INTO FranchiseDish (id, franchiseId, name, costPerKg, sortOrder, active, createdAt, updatedAt) "
-        "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-        (dish_id, franchise_id, name, cost_value, (max_sort if max_sort is not None else -1) + 1, now, now),
+        "INSERT INTO FranchiseDish (id, franchiseId, name, costPerKg, kind, recipeId, marginPct, sortOrder, active, "
+        "createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+        (dish_id, franchise_id, name, cost_value, kind, recipe_id, margin,
+         (max_sort if max_sort is not None else -1) + 1, now, now),
     )
     return dish_id
 
 
-def create_dish(conn, franchise_id, name, cost) -> str:
+def create_dish(conn, franchise_id, name, cost, kind=KIND_DISH, recipe_id=None, margin=None) -> str:
     ensure_schema(conn)
     if get_outlet(conn, franchise_id) is None:
         raise ValueError("Choose a franchise outlet first.")
-    name, cost_value = _dish_fields(conn, franchise_id, name, cost)
-    dish_id = _insert_dish(conn, franchise_id, name, cost_value)
+    fields = _dish_fields(conn, franchise_id, name, cost, kind=kind, recipe_id=recipe_id, margin=margin)
+    dish_id = _insert_dish(conn, franchise_id, *fields)
     conn.commit()
     return dish_id
 
@@ -550,13 +621,20 @@ def _get_dish(conn, dish_id) -> sqlite3.Row:
     return row
 
 
-def update_dish(conn, dish_id, name, cost) -> str:
-    """Returns the id of the outlet the dish belongs to."""
+def update_dish(conn, dish_id, name, cost, kind=_KEEP, recipe_id=_KEEP, margin=_KEEP) -> str:
+    """Returns the id of the outlet the dish belongs to. kind, recipe_id and margin left out
+    stay as they are."""
     ensure_schema(conn)
     dish = _get_dish(conn, dish_id)
-    name, cost_value = _dish_fields(conn, dish["franchiseId"], name, cost, exclude_id=dish_id)
-    conn.execute("UPDATE FranchiseDish SET name = ?, costPerKg = ?, updatedAt = ? WHERE id = ?",
-                 (name, cost_value, now_db(), dish_id))
+    kind = dish["kind"] if kind is _KEEP else kind
+    recipe_id = dish["recipeId"] if recipe_id is _KEEP else recipe_id
+    margin = dish["marginPct"] if margin is _KEEP else margin
+    name, cost_value, kind, recipe_id, margin_value = _dish_fields(
+        conn, dish["franchiseId"], name, cost, exclude_id=dish_id, kind=kind, recipe_id=recipe_id, margin=margin,
+        keep_cost=dish["costPerKg"], keep_margin=dish["marginPct"] if dish["marginPct"] is not None else DEFAULT_MARGIN)
+    conn.execute(
+        "UPDATE FranchiseDish SET name = ?, costPerKg = ?, kind = ?, recipeId = ?, marginPct = ?, updatedAt = ? WHERE id = ?",
+        (name, cost_value, kind, recipe_id, margin_value, now_db(), dish_id))
     conn.commit()
     return dish["franchiseId"]
 
@@ -571,7 +649,7 @@ def remove_dish(conn, dish_id) -> tuple[str, str]:
 
 
 def copy_dishes(conn, source_id, target_id) -> int:
-    """Adds every dish (with its cost) of one outlet to another, skipping names the
+    """Adds every dish and grocery item (with its recipe, margin and price) of one outlet to another, skipping names the
     target already has. Returns how many were added."""
     ensure_schema(conn)
     if get_outlet(conn, source_id) is None or get_outlet(conn, target_id) is None:
@@ -582,7 +660,8 @@ def copy_dishes(conn, source_id, target_id) -> int:
     added = 0
     for dish in list_dishes(conn, source_id):
         if dish["name"].lower() not in have:
-            _insert_dish(conn, target_id, dish["name"], dish["costPerKg"])
+            _insert_dish(conn, target_id, dish["name"], dish["costPerKg"], dish["kind"], dish["recipeId"],
+                         dish["marginPct"] if dish["marginPct"] is not None else DEFAULT_MARGIN)
             added += 1
     conn.commit()
     return added
@@ -659,7 +738,7 @@ def _read_quantities(raw: dict[str, str]) -> dict[str, float]:
     """{id: kg-text} -> {id: kg}, dropping blank/zero boxes."""
     out: dict[str, float] = {}
     for key, text in raw.items():
-        kg = _number(text, "Kg", MAX_KG)
+        kg = _number(text, "Quantity", MAX_KG)
         if kg:
             out[key] = kg
     return out
@@ -667,6 +746,11 @@ def _read_quantities(raw: dict[str, str]) -> dict[str, float]:
 
 def _days_since(date_key: str) -> int:
     return (parse_date_key(today_key()) - parse_date_key(date_key)).days
+
+
+def _need_rate(dish: dict) -> None:
+    if dish["rate"] is None:
+        raise ValueError(f"{dish['name']} has no cost yet ({dish['priceProblem']}). Ask an admin to fix it in Franchise Setup.")
 
 
 def _price_transfer(conn, franchise_id, shipment_id, invoice_date, gst, quantities: dict[str, str]) -> dict:
@@ -683,19 +767,20 @@ def _price_transfer(conn, franchise_id, shipment_id, invoice_date, gst, quantiti
     date_key = _date(invoice_date)
     kgs = _read_quantities(quantities)
     if not kgs:
-        raise ValueError("Enter the kg for at least one dish.")
+        raise ValueError("Enter a quantity for at least one item.")
 
     dishes = {d["id"]: d for d in list_dishes(conn, outlet["id"])}
     picked = []
     for dish_id, kg in kgs.items():
         dish = dishes.get(dish_id)
         if dish is None:
-            raise ValueError("One of the dishes is not in this outlet's list. Reload the page and try again.")
+            raise ValueError("One of the items is not in this outlet's list. Reload the page and try again.")
+        _need_rate(dish)
         picked.append((dish, kg))
-    picked.sort(key=lambda pair: (pair[0]["sortOrder"], pair[0]["name"].lower()))
+    picked.sort(key=lambda pair: (pair[0]["kind"] != KIND_DISH, pair[0]["sortOrder"], pair[0]["name"].lower()))
 
-    lines = [{"dishId": dish["id"], "dishName": dish["name"], "qtyKg": kg, "ratePerKg": dish["costPerKg"],
-              "amount": _money(kg * dish["costPerKg"]), "sortOrder": order} for order, (dish, kg) in enumerate(picked)]
+    lines = [{"dishId": dish["id"], "dishName": dish["name"], "kind": dish["kind"], "qtyKg": kg, "ratePerKg": dish["rate"],
+              "amount": _money(kg * dish["rate"]), "sortOrder": order} for order, (dish, kg) in enumerate(picked)]
     subtotal, gst_amount, total = _totals([l["amount"] for l in lines], gst_rate)
     return {"outlet": outlet, "shipment": dict(shipment), "gstRate": gst_rate, "date": date_key, "lines": lines,
             "subtotal": subtotal, "gstAmount": gst_amount, "total": total}
@@ -717,10 +802,10 @@ def _insert_invoice(conn, user_id, priced: dict) -> str:
     )
     for line in priced["lines"]:
         conn.execute(
-            "INSERT INTO FranchiseInvoiceLine (id, invoiceId, dishId, dishName, qtyKg, ratePerKg, amount, sortOrder) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (new_id(), invoice_id, line["dishId"], line["dishName"], line["qtyKg"], line["ratePerKg"], line["amount"],
-             line["sortOrder"]),
+            "INSERT INTO FranchiseInvoiceLine (id, invoiceId, dishId, dishName, kind, qtyKg, ratePerKg, amount, sortOrder) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (new_id(), invoice_id, line["dishId"], line["dishName"], line.get("kind") or KIND_DISH, line["qtyKg"],
+             line["ratePerKg"], line["amount"], line["sortOrder"]),
         )
     return invoice_id
 
@@ -760,10 +845,10 @@ def create_request(conn, user_id, franchise_id, shipment_id, request_date, gst, 
     )
     for line in priced["lines"]:
         conn.execute(
-            "INSERT INTO FranchiseRequestLine (id, requestId, dishId, dishName, qtyKg, ratePerKg, amount, sortOrder) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (new_id(), request_id, line["dishId"], line["dishName"], line["qtyKg"], line["ratePerKg"], line["amount"],
-             line["sortOrder"]),
+            "INSERT INTO FranchiseRequestLine (id, requestId, dishId, dishName, kind, qtyKg, ratePerKg, amount, sortOrder) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (new_id(), request_id, line["dishId"], line["dishName"], line.get("kind") or KIND_DISH, line["qtyKg"],
+             line["ratePerKg"], line["amount"], line["sortOrder"]),
         )
     conn.commit()
     return request_id
@@ -778,7 +863,7 @@ def _with_lines(conn, requests: list[dict]) -> list[dict]:
     for r in requests:
         r["lines"] = [dict(l) for l in conn.execute(
             "SELECT * FROM FranchiseRequestLine WHERE requestId = ? ORDER BY sortOrder", (r["id"],))]
-        r["kg"] = round(sum(l["qtyKg"] for l in r["lines"]), 3)
+        r["kg"] = round(sum(l["qtyKg"] for l in r["lines"] if l.get("kind", KIND_DISH) == KIND_DISH), 3)
     return requests
 
 
@@ -879,15 +964,28 @@ def _window_start(days: int | None) -> str | None:
     return shift_date_key(today_key(), -days) if days else None
 
 
-def list_invoices(conn, limit: int = 50, days: int | None = None, payment: str | None = None) -> list[dict]:
-    """Newest first. days limits to invoices dated within that many days; payment is
-    'UNPAID' or 'PAID' to filter by payment status."""
+def list_invoices(conn, limit: int = 50, days: int | None = None, payment: str | None = None,
+                  date_from: str | None = None, date_to: str | None = None, franchise_id: str | None = None) -> list[dict]:
+    """Newest first. days limits to invoices dated within that many days (or date_from/date_to,
+    inclusive, which take its place); franchise_id to one outlet; payment is 'UNPAID' or 'PAID'
+    to filter by payment status."""
     ensure_schema(conn)
     where, params = ["i.status != 'DELETED'"], []
-    start = _window_start(days)
-    if start:
-        where.append("i.invoiceDate >= ?")
-        params.append(start)
+    if date_from or date_to:
+        if date_from:
+            where.append("i.invoiceDate >= ?")
+            params.append(_date(date_from))
+        if date_to:
+            where.append("i.invoiceDate <= ?")
+            params.append(_date(date_to))
+    else:
+        start = _window_start(days)
+        if start:
+            where.append("i.invoiceDate >= ?")
+            params.append(start)
+    if franchise_id:
+        where.append("i.franchiseId = ?")
+        params.append(franchise_id)
     if payment in (UNPAID, PAID):
         where.append("i.paymentStatus = ?")
         params.append(payment)
@@ -895,6 +993,84 @@ def list_invoices(conn, limit: int = 50, days: int | None = None, payment: str |
            "FROM FranchiseInvoice i WHERE " + " AND ".join(where) +
            " ORDER BY i.invoiceDate DESC, i.invoiceNumber DESC LIMIT ?")
     return [_with_age(dict(r)) for r in conn.execute(sql, (*params, limit))]
+
+
+def _reprice_plan(conn) -> list[dict]:
+    """For every invoice that is not deleted: what each line would cost at today's price (recipe
+    cost + margin for dishes, the set price for grocery and utility items), and the new totals.
+    A line whose item has been removed or can't be priced keeps its old rate."""
+    ensure_schema(conn)
+    rates: dict[str, dict] = {}
+    plan = []
+    for inv_row in conn.execute("SELECT id FROM FranchiseInvoice WHERE status != 'DELETED' "
+                                "ORDER BY invoiceDate, invoiceNumber"):
+        inv = get_invoice(conn, inv_row["id"])
+        if inv["franchiseId"] not in rates:
+            rates[inv["franchiseId"]] = {d["id"]: d for d in list_dishes(conn, inv["franchiseId"] or "")}
+        outlet_rates = rates[inv["franchiseId"]]
+        lines, kept_old = [], []
+        for line in inv["lines"]:
+            dish = outlet_rates.get(line["dishId"])
+            rate = dish["rate"] if dish and dish["rate"] is not None else None
+            if rate is None:
+                rate = line["ratePerKg"]
+                kept_old.append(line["dishName"])
+            lines.append({**line, "newRate": rate, "newAmount": _money(line["qtyKg"] * rate)})
+        subtotal, gst_amount, total = _totals([l["newAmount"] for l in lines], parse_gst(inv["gstRate"]))
+        plan.append({"invoice": inv, "lines": lines, "keptOldRate": kept_old, "newSubtotal": subtotal,
+                     "newGstAmount": gst_amount, "newTotal": total, "oldTotal": inv["total"],
+                     "difference": _money(total - inv["total"]),
+                     "changed": any(l["newRate"] != l["ratePerKg"] for l in lines)})
+    return plan
+
+
+def reprice_preview(conn) -> dict:
+    """What re-pricing every existing invoice at today's prices would do, without doing it."""
+    plan = _reprice_plan(conn)
+    changed = [p for p in plan if p["changed"]]
+    return {"invoices": changed, "unchangedCount": len(plan) - len(changed),
+            "oldTotal": _money(sum(p["oldTotal"] for p in changed)),
+            "newTotal": _money(sum(p["newTotal"] for p in changed))}
+
+
+def reprice_invoices(conn) -> dict:
+    """Re-prices every existing invoice (paid ones too) at today's prices. Quantities, dates,
+    GST rate and payment status stay as they are. Returns how many invoices changed and the
+    total before and after."""
+    plan = [p for p in _reprice_plan(conn) if p["changed"]]
+    now = now_db()
+    try:
+        for p in plan:
+            for line in p["lines"]:
+                conn.execute("UPDATE FranchiseInvoiceLine SET ratePerKg = ?, amount = ? WHERE id = ?",
+                             (line["newRate"], line["newAmount"], line["id"]))
+            conn.execute("UPDATE FranchiseInvoice SET subtotal = ?, gstAmount = ?, total = ?, updatedAt = ? WHERE id = ?",
+                         (p["newSubtotal"], p["newGstAmount"], p["newTotal"], now, p["invoice"]["id"]))
+    except Exception:
+        conn.rollback()
+        raise
+    conn.commit()
+    return {"count": len(plan), "oldTotal": _money(sum(p["oldTotal"] for p in plan)),
+            "newTotal": _money(sum(p["newTotal"] for p in plan))}
+
+
+MAX_EXPORT = 500
+
+
+def invoices_for_export(conn, ids: list[str] | None = None, **filters) -> list[dict]:
+    """Full invoices (with their items), oldest first, for a download: the ids picked on the
+    page, or every invoice matching the list filters (days / date_from / date_to / franchise_id /
+    payment). Deleted invoices are never included."""
+    ensure_schema(conn)
+    if ids:
+        found = [get_invoice(conn, i) for i in dict.fromkeys(ids)]
+        invoices = [inv for inv in found if inv and inv["status"] != STATUS_DELETED]
+    else:
+        invoices = [get_invoice(conn, row["id"]) for row in list_invoices(conn, limit=MAX_EXPORT, **filters)]
+    if len(invoices) > MAX_EXPORT:
+        raise ValueError(f"Choose at most {MAX_EXPORT} invoices at a time.")
+    invoices.sort(key=lambda inv: (inv["invoiceDate"], inv["invoiceNumber"]))
+    return invoices
 
 
 def payment_summary(conn, days: int | None = DEFAULT_SUMMARY_DAYS) -> dict:
@@ -1005,24 +1181,26 @@ def update_invoice(conn, invoice_id, gst, removed_line_ids: set[str], added_kgs:
     for dish_id, kg in added.items():
         dish = dishes.get(dish_id)
         if dish is None:
-            raise ValueError("One of the dishes is not in this outlet's list. Reload the page and try again.")
+            raise ValueError("One of the items is not in this outlet's list. Reload the page and try again.")
+        _need_rate(dish)
         if dish_id in on_invoice:
             raise ValueError(f"{dish['name']} is already on this invoice.")
         new_lines.append((dish, kg))
     if not kept and not new_lines:
         raise ValueError("An invoice needs at least one item.")
 
-    rows = [(line["dishId"], line["dishName"], line["qtyKg"], line["ratePerKg"]) for line in kept]
-    rows += [(dish["id"], dish["name"], kg, dish["costPerKg"]) for dish, kg in new_lines]
-    amounts = [_money(kg * rate) for _, _, kg, rate in rows]
+    rows = [(line["dishId"], line["dishName"], line.get("kind") or KIND_DISH, line["qtyKg"], line["ratePerKg"]) for line in kept]
+    rows += [(dish["id"], dish["name"], dish["kind"], kg, dish["rate"]) for dish, kg in new_lines]
+    rows.sort(key=lambda r: r[2] != KIND_DISH)  # dishes first, then grocery and utility items (order otherwise kept)
+    amounts = [_money(kg * rate) for _, _, _, kg, rate in rows]
     subtotal, gst_amount, total = _totals(amounts, gst_rate)
 
     conn.execute("DELETE FROM FranchiseInvoiceLine WHERE invoiceId = ?", (invoice_id,))
-    for order, ((dish_id, name, kg, rate), amount) in enumerate(zip(rows, amounts)):
+    for order, ((dish_id, name, kind, kg, rate), amount) in enumerate(zip(rows, amounts)):
         conn.execute(
-            "INSERT INTO FranchiseInvoiceLine (id, invoiceId, dishId, dishName, qtyKg, ratePerKg, amount, sortOrder) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (new_id(), invoice_id, dish_id, name, kg, rate, amount, order),
+            "INSERT INTO FranchiseInvoiceLine (id, invoiceId, dishId, dishName, kind, qtyKg, ratePerKg, amount, sortOrder) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (new_id(), invoice_id, dish_id, name, kind, kg, rate, amount, order),
         )
     conn.execute(
         "UPDATE FranchiseInvoice SET invoiceDate = ?, gstRate = ?, subtotal = ?, gstAmount = ?, total = ?, updatedAt = ? "
@@ -1104,7 +1282,7 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str) 
     days: dict[str, dict] = {}
     for inv in invoices:
         inv["lines"] = lines.get(inv["id"], [])
-        inv["kg"] = round(sum(l["qtyKg"] for l in inv["lines"]), 3)
+        inv["kg"] = round(sum(l["qtyKg"] for l in inv["lines"] if l.get("kind", KIND_DISH) == KIND_DISH), 3)
         day = days.setdefault(inv["invoiceDate"], {"date": inv["invoiceDate"], "invoices": [], "kg": 0.0,
                                                     "subtotal": 0.0, "gstAmount": 0.0, "total": 0.0})
         day["invoices"].append(inv)

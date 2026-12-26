@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Re-price invoices - {{ branding.appName }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('franchise_admin.setup') }}">&larr; Back to Franchise Setup</a></p>
+<h1>Re-price existing invoices</h1>
+<p class="text-muted" style="max-width:760px;">This recalculates every invoice already made, <strong>paid ones too</strong>, at today's prices: the recipe cost plus your margin % for dishes, and the price you set for grocery and utility items. Quantities, dates, GST rate and payment status stay as they are. Items that can't be priced, or that were removed from the outlet's list, keep their old rate. Take a database backup first (Admin &gt; Database Backup).</p>
+
+{% if preview.invoices %}
+<div class="card">
+  <p><strong>{{ preview.invoices | length }}</strong> invoice{{ '' if preview.invoices | length == 1 else 's' }} would change
+     ({{ preview.unchangedCount }} already match). Combined total: <strong>{{ preview.oldTotal | money_grouped }}</strong> now &rarr; <strong>{{ preview.newTotal | money_grouped }}</strong> after.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Invoice</th><th>Date</th><th>Outlet</th><th>Payment</th><th class="num">Old total</th><th class="num">New total</th><th class="num">Change</th><th>Notes</th></tr></thead>
+      <tbody>
+        {% for p in preview.invoices %}
+        <tr>
+          <td><a href="{{ url_for('franchise.invoice', invoice_id=p.invoice.id) }}">{{ p.invoice.invoiceNumber }}</a></td>
+          <td>{{ p.invoice.invoiceDate }}</td>
+          <td>{{ p.invoice.franchiseName }}</td>
+          <td>{{ 'Paid' if p.invoice.paymentStatus == 'PAID' else 'Unpaid' }}</td>
+          <td class="num">{{ p.oldTotal | money_grouped }}</td>
+          <td class="num">{{ p.newTotal | money_grouped }}</td>
+          <td class="num {{ 'text-danger' if p.difference < 0 else '' }}">{{ '+' if p.difference > 0 else '' }}{{ '%.2f' | format(p.difference) }}</td>
+          <td class="text-muted" style="font-size:0.82rem;">{% if p.keptOldRate %}Old rate kept for: {{ p.keptOldRate | join(', ') }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <form method="post" action="{{ url_for('franchise_admin.reprice_apply') }}" style="margin-top:14px;">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" name="confirm" value="yes" style="width:auto;"> I have a backup and want to change these {{ preview.invoices | length }} invoices.</label>
+    <button type="submit" class="btn btn-primary" style="margin-top:10px;">Re-price {{ preview.invoices | length }} invoice{{ '' if preview.invoices | length == 1 else 's' }}</button>
+  </form>
+</div>
+{% else %}
+<div class="card"><p>Nothing to change: every invoice already matches today's prices{% if preview.unchangedCount %} ({{ preview.unchangedCount }} checked){% endif %}.</p></div>
+{% endif %}
+{% endblock %}
