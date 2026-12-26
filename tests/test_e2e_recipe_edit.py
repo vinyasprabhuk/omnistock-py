@@ -45,6 +45,30 @@ class TestEditRecipe:
         rows = full_db_conn.execute("SELECT itemId, qty FROM RecipeLine WHERE recipeId = ?", (rid,)).fetchall()
         assert sorted((r["itemId"], r["qty"]) for r in rows) == sorted([(a, 1), (b, 0.2)])
 
+    def test_tiny_quantities_are_not_rounded_by_a_save(self, full_app, full_db_conn):
+        item = _item(full_db_conn, "Edit Test Hing")
+        rid, (lid,) = _recipe(full_db_conn, "Edit Test Tiny", [("Hing", 0.0004, "kg", item)], serves_qty=1)
+        client = _admin(full_app, full_db_conn)
+        html = client.get(f"/recipe/{rid}/edit").get_data(as_text=True)
+        assert 'value="0.0004"' in html
+        _post(client, f"/recipe/{rid}/edit", **{f"item_{lid}": item, f"qty_{lid}": "0.0004"})
+        assert _line(full_db_conn, lid)["qty"] == 0.0004
+
+    def test_blank_quantity_keeps_it_when_only_the_item_changes(self, full_app, full_db_conn):
+        wrong = _item(full_db_conn, "Edit Test Wrong Hing")
+        right = _item(full_db_conn, "Edit Test Right Hing")
+        rid, (lid,) = _recipe(full_db_conn, "Edit Test Keep Qty", [("Asafoetida", 0.0004, "kg", wrong)], serves_qty=1)
+        _post(_admin(full_app, full_db_conn), f"/recipe/{rid}/edit", **{f"item_{lid}": right, f"qty_{lid}": ""})
+        line = _line(full_db_conn, lid)
+        assert line["itemId"] == right and line["qty"] == 0.0004
+
+    def test_unmatched_line_needs_a_quantity(self, full_app, full_db_conn):
+        item = _item(full_db_conn, "Edit Test Needs Qty")
+        rid, (lid,) = _recipe(full_db_conn, "Edit Test Needs Qty Recipe", [("Mystery", 5, "grams", None)], serves_qty=1)
+        html = _post(_admin(full_app, full_db_conn), f"/recipe/{rid}/edit", **{f"item_{lid}": item, f"qty_{lid}": ""}).get_data(as_text=True)
+        assert "enter the quantity" in html
+        assert _line(full_db_conn, lid)["itemId"] is None
+
     def test_batch_size_is_saved(self, full_app, full_db_conn):
         rid, _ = _recipe(full_db_conn, "Edit Test Batch", [], serves_qty=4)
         _post(_admin(full_app, full_db_conn), f"/recipe/{rid}/edit", kg="2.5")
