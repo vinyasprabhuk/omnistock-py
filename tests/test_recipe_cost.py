@@ -36,3 +36,12 @@ def test_a_line_that_is_another_recipe_costs_that_recipe(full_db_conn):
     full_db_conn.execute("UPDATE RecipeLine SET subRecipeId = ? WHERE id = ?", (sub_id, line_id))
     full_db_conn.commit()
     assert recipe_costs(full_db_conn)[parent_id]["batchCost"] == 60
+
+
+def test_batch_size_falls_back_to_servings_times_portion_like_the_recipe_page(full_db_conn):
+    item = _item(full_db_conn, "Cost Test Pongal Rice", "Kg", price=40)
+    rid, _ = _recipe(full_db_conn, "Cost Test Servings Only", [("Rice", 2, "kg", item)], serves_qty=16)
+    full_db_conn.execute("UPDATE Recipe SET portionSizeMl = 250, servesVolumeLitre = NULL WHERE id = ?", (rid,))
+    full_db_conn.commit()
+    c = recipe_costs(full_db_conn)[rid]
+    assert c["yieldKg"] == 4 and c["costPerKg"] == 20
