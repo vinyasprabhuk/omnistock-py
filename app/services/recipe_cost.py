@@ -7,6 +7,8 @@ from __future__ import annotations
 import sqlite3
 from collections import defaultdict
 
+from app.services.wastage_ingredients import batch_ml_for_recipe
+
 MAX_DEPTH = 5  # a recipe line can stand for another recipe; guards against loops
 
 
@@ -15,7 +17,8 @@ def recipe_costs(conn: sqlite3.Connection) -> dict[str, dict]:
 
     costPerKg is None when the recipe has no batch size (yieldKg). missing lists the
     ingredients with no price or no matched item, which make the cost too low."""
-    recipes = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, servesVolumeLitre FROM Recipe")}
+    recipes = {r["id"]: dict(r) for r in conn.execute(
+        "SELECT id, name, servesVolumeLitre, servesQty, portionSizeMl FROM Recipe")}
     lines: dict[str, list[dict]] = defaultdict(list)
     for row in conn.execute(
         "SELECT rl.recipeId, rl.itemId, rl.subRecipeId, rl.qty, rl.rawIngredientName, "
@@ -29,8 +32,9 @@ def recipe_costs(conn: sqlite3.Connection) -> dict[str, dict]:
         if recipe_id in cache:
             return cache[recipe_id]
         recipe = recipes[recipe_id]
-        yield_kg = recipe["servesVolumeLitre"]
-        yield_kg = float(yield_kg) if yield_kg and yield_kg > 0 else None
+        # The same batch size the Recipe page shows: the saved kg, else servings x portion size.
+        batch_ml = batch_ml_for_recipe(recipe)
+        yield_kg = batch_ml / 1000.0 if batch_ml and batch_ml > 0 else None
         cost, missing = 0.0, []
         for line in lines[recipe_id]:
             if line["subRecipeId"]:
