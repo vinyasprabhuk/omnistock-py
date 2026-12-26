@@ -120,10 +120,10 @@
     </div>
     <div class="table-wrap" style="margin-top:8px;">
       <table>
-        <thead><tr><th>Item</th><th class="num">Kg</th><th class="num">Price per kg</th><th class="num">Amount</th></tr></thead>
+        <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>
         <tbody>
           {% for l in inv.lines %}
-          <tr><td>{{ l.dishName }}</td><td class="num">{{ l.qtyKg | fmt }}</td><td class="num">{{ l.ratePerKg | money_grouped }}</td><td class="num">{{ l.amount | money_grouped }}</td></tr>
+          <tr><td>{{ l.dishName }}</td><td class="num">{{ l | line_qty }}</td><td class="num">{{ l.ratePerKg | money_grouped }}</td><td class="num">{{ l.amount | money_grouped }}</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -145,9 +145,9 @@
     <summary style="cursor:pointer;font-weight:700;">Price list for {{ outlet.name }} ({{ price_list | length }} items)</summary>
     <div class="table-wrap" style="margin-top:10px;">
       <table>
-        <thead><tr><th>Item</th><th class="num">Price per kg</th></tr></thead>
+        <thead><tr><th>Item</th><th class="num">Price</th></tr></thead>
         <tbody>
-          {% for d in price_list %}<tr><td>{{ d.name }}</td><td class="num">{{ d.costPerKg | money_grouped }}</td></tr>{% endfor %}
+          {% for d in price_list if d.rate is not none %}<tr><td>{{ d.name }}</td><td class="num">{{ d.rate | money_grouped }}</td></tr>{% endfor %}
         </tbody>
       </table>
     </div>
