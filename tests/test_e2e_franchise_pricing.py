@@ -243,3 +243,90 @@ class TestRepriceExistingInvoices:
         svc.delete_invoice(full_db_conn, inv_id)
         assert svc.reprice_invoices(full_db_conn)["count"] == 0
         assert svc.get_invoice(full_db_conn, inv_id)["total"] == 1155.0
+
+
+class TestInvoiceHistory:
+    def _setup_old(self, conn, paid=False):
+        return TestRepriceExistingInvoices()._old_invoice(conn, paid=paid)
+
+    def test_reprice_saves_every_invoice_as_a_history_copy_with_the_old_amounts(self, full_app, full_db_conn):
+        d, inv_id = self._setup_old(full_db_conn, paid=True)
+        original = svc.get_invoice(full_db_conn, inv_id)
+        result = svc.reprice_invoices(full_db_conn)
+        assert result["count"] == 1 and result["history"] == 1
+        history = svc.list_history_invoices(full_db_conn)
+        assert [h["invoiceNumber"] for h in history] == [original["invoiceNumber"] + "_history"]
+        copy = svc.get_invoice(full_db_conn, history[0]["id"])
+        assert copy["status"] == "HISTORY" and copy["total"] == original["total"] == 1155.0
+        assert [(l["dishName"], l["qtyKg"], l["ratePerKg"], l["amount"]) for l in copy["lines"]] == \
+               [(l["dishName"], l["qtyKg"], l["ratePerKg"], l["amount"]) for l in original["lines"]]
+        assert svc.get_invoice(full_db_conn, inv_id)["total"] == 879.9      # the live one is re-priced
+
+    def test_history_copies_are_never_counted(self, full_db_conn):
+        d, inv_id = self._setup_old(full_db_conn)
+        svc.reprice_invoices(full_db_conn)
+        assert len(svc.list_invoices(full_db_conn, days=None)) == 1
+        assert svc.payment_summary(full_db_conn, None)["total"] == 1
+        assert svc.shipment_days(full_db_conn, None, "2026-01-01", "2026-12-31")["invoiceCount"] == 1
+
+    def test_running_it_again_does_not_make_more_copies_and_new_numbers_ignore_history(self, full_db_conn):
+        d, inv_id = self._setup_old(full_db_conn)
+        svc.reprice_invoices(full_db_conn)
+        assert svc.reprice_invoices(full_db_conn)["history"] == 0
+        assert len(svc.list_history_invoices(full_db_conn)) == 1
+        user = make_user(full_db_conn, "ADMIN", None)[0]
+        new_id = svc.create_invoice(full_db_conn, user, d["outlet"], d["shipment"], "2026-12-05", "0", {d["dish"]: "1"})
+        assert svc.get_invoice(full_db_conn, new_id)["invoiceNumber"] == "INV-0002"
+
+    def test_a_history_copy_can_be_edited_even_though_it_was_paid(self, full_app, full_db_conn):
+        d, inv_id = self._setup_old(full_db_conn, paid=True)
+        svc.reprice_invoices(full_db_conn)
+        hist_id = svc.list_history_invoices(full_db_conn)[0]["id"]
+        client = _admin(full_app, full_db_conn)
+        assert "marked paid" not in client.get(f"/franchise/invoices/{hist_id}/edit").get_data(as_text=True)
+        line = svc.get_invoice(full_db_conn, hist_id)["lines"][1]["id"]
+        _post(client, f"/franchise/invoices/{hist_id}/edit", gst="0", **{f"remove_{line}": "on"})
+        copy = svc.get_invoice(full_db_conn, hist_id)
+        assert len(copy["lines"]) == 1 and copy["total"] == 1000.0 and copy["status"] == "HISTORY"
+
+    def test_history_copy_has_no_payment_buttons_and_cannot_be_marked_paid(self, full_app, full_db_conn):
+        d, inv_id = self._setup_old(full_db_conn)
+        svc.reprice_invoices(full_db_conn)
+        hist_id = svc.list_history_invoices(full_db_conn)[0]["id"]
+        html = _admin(full_app, full_db_conn).get(f"/franchise/invoices/{hist_id}").get_data(as_text=True)
+        assert "saved copy of" in html and "Mark as paid" not in html
+        try:
+            svc.mark_paid(full_db_conn, hist_id)
+            assert False, "expected ValueError"
+        except ValueError as e:
+            assert "history copy" in str(e)
+
+    def test_history_shows_on_the_transfer_page_and_downloads(self, full_app, full_db_conn):
+        d, inv_id = self._setup_old(full_db_conn)
+        svc.reprice_invoices(full_db_conn)
+        client = _admin(full_app, full_db_conn)
+        page = client.get("/franchise").get_data(as_text=True)
+        assert "Invoice history (1)" in page and "INV-0001_history" in page
+        hist_id = svc.list_history_invoices(full_db_conn)[0]["id"]
+        resp = client.get(f"/franchise/invoices/{hist_id}/download/csv")
+        assert resp.status_code == 200 and "INV-0001_history" in resp.get_data(as_text=True)
+
+    def test_deleting_and_restoring_a_history_copy_keeps_it_history(self, full_db_conn):
+        d, inv_id = self._setup_old(full_db_conn)
+        svc.reprice_invoices(full_db_conn)
+        hist_id = svc.list_history_invoices(full_db_conn)[0]["id"]
+        svc.delete_invoice(full_db_conn, hist_id)
+        assert svc.list_history_invoices(full_db_conn) == []
+        svc.restore_invoice(full_db_conn, hist_id)
+        assert svc.get_invoice(full_db_conn, hist_id)["status"] == "HISTORY"
+
+    def test_a_franchisee_never_sees_history(self, full_app, full_db_conn):
+        d, inv_id = self._setup_old(full_db_conn)
+        svc.reprice_invoices(full_db_conn)
+        hist_id = svc.list_history_invoices(full_db_conn)[0]["id"]
+        outlet = svc.get_outlet(full_db_conn, d["outlet"])
+        user_id, username, password = make_user(full_db_conn, "FRANCHISEE", None)
+        svc.link_user_to_outlet(full_db_conn, user_id, d["outlet"])
+        client = full_app.test_client()
+        login(client, username, password)
+        assert client.get(f"/{outlet['slug']}/invoices/{hist_id}").status_code == 404

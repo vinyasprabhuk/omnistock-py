@@ -44,6 +44,8 @@ GST_RATES = (0, 5, 18)
 GST_LABELS = {0: "No GST", 5: "5%", 18: "18%"}
 STATUS_SHIPPED = "SHIPPED"
 STATUS_DELETED = "DELETED"
+STATUS_HISTORY = "HISTORY"  # a saved copy of an invoice as it was before re-pricing: editable, never counted
+_LIVE = "status NOT IN ('DELETED', 'HISTORY')"
 REQ_PENDING, REQ_APPROVED, REQ_REJECTED, REQ_CANCELLED = "PENDING", "APPROVED", "REJECTED", "CANCELLED"
 UNPAID = "UNPAID"
 PAID = "PAID"
@@ -188,6 +190,7 @@ _ADDED_COLUMNS = (
     ("FranchiseInvoice", "paidOn", "TEXT"),
     ("FranchiseInvoice", "deletedAt", "TEXT"),
     ("FranchiseInvoice", "deletedById", "TEXT"),
+    ("FranchiseInvoice", "historyOfId", "TEXT"),
     ("FranchiseDish", "kind", "TEXT NOT NULL DEFAULT 'DISH'"),
     ("FranchiseDish", "recipeId", "TEXT"),
     ("FranchiseDish", "marginPct", "REAL NOT NULL DEFAULT 23"),
@@ -970,7 +973,7 @@ def list_invoices(conn, limit: int = 50, days: int | None = None, payment: str |
     inclusive, which take its place); franchise_id to one outlet; payment is 'UNPAID' or 'PAID'
     to filter by payment status."""
     ensure_schema(conn)
-    where, params = ["i.status != 'DELETED'"], []
+    where, params = ["i." + _LIVE], []
     if date_from or date_to:
         if date_from:
             where.append("i.invoiceDate >= ?")
@@ -995,6 +998,47 @@ def list_invoices(conn, limit: int = 50, days: int | None = None, payment: str |
     return [_with_age(dict(r)) for r in conn.execute(sql, (*params, limit))]
 
 
+def _history_number(conn, number: str) -> str:
+    base = f"{number}_history"
+    candidate, n = base, 1
+    while conn.execute("SELECT 1 FROM FranchiseInvoice WHERE invoiceNumber = ?", (candidate,)).fetchone():
+        n += 1
+        candidate = f"{base}{n}"
+    return candidate
+
+
+def _snapshot_history(conn, invoice: dict) -> str | None:
+    """Saves a copy of an invoice exactly as it is (same items, rates, totals, payment) named
+    <number>_history, status HISTORY. One copy per invoice; returns its id, or None if it
+    already has one. The caller commits."""
+    if conn.execute("SELECT 1 FROM FranchiseInvoice WHERE historyOfId = ?", (invoice["id"],)).fetchone():
+        return None
+    columns = [r[1] for r in conn.execute("PRAGMA table_info(FranchiseInvoice)")]
+    row = {c: invoice.get(c) for c in columns}
+    new_id_, now = new_id(), now_db()
+    row.update(id=new_id_, invoiceNumber=_history_number(conn, invoice["invoiceNumber"]), status=STATUS_HISTORY,
+               historyOfId=invoice["id"], deletedAt=None, deletedById=None, updatedAt=now)
+    conn.execute(f"INSERT INTO FranchiseInvoice ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+                 [row[c] for c in columns])
+    for line in invoice["lines"]:
+        conn.execute(
+            "INSERT INTO FranchiseInvoiceLine (id, invoiceId, dishId, dishName, kind, qtyKg, ratePerKg, amount, sortOrder) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (new_id(), new_id_, line["dishId"], line["dishName"], line.get("kind") or KIND_DISH, line["qtyKg"],
+             line["ratePerKg"], line["amount"], line["sortOrder"]))
+    return new_id_
+
+
+def list_history_invoices(conn, limit: int = 200) -> list[dict]:
+    """The saved pre-re-pricing copies (INV-0001_history ...), oldest invoice first."""
+    ensure_schema(conn)
+    return [dict(r) for r in conn.execute(
+        "SELECT i.*, o.invoiceNumber AS originalNumber, "
+        "(SELECT COUNT(*) FROM FranchiseInvoiceLine l WHERE l.invoiceId = i.id) AS lineCount "
+        "FROM FranchiseInvoice i LEFT JOIN FranchiseInvoice o ON o.id = i.historyOfId "
+        "WHERE i.status = 'HISTORY' ORDER BY i.invoiceDate, i.invoiceNumber LIMIT ?", (limit,))]
+
+
 def _reprice_plan(conn) -> list[dict]:
     """For every invoice that is not deleted: what each line would cost at today's price (recipe
     cost + margin for dishes, the set price for grocery and utility items), and the new totals.
@@ -1002,7 +1046,7 @@ def _reprice_plan(conn) -> list[dict]:
     ensure_schema(conn)
     rates: dict[str, dict] = {}
     plan = []
-    for inv_row in conn.execute("SELECT id FROM FranchiseInvoice WHERE status != 'DELETED' "
+    for inv_row in conn.execute("SELECT id FROM FranchiseInvoice WHERE " + _LIVE + " "
                                 "ORDER BY invoiceDate, invoiceNumber"):
         inv = get_invoice(conn, inv_row["id"])
         if inv["franchiseId"] not in rates:
@@ -1028,7 +1072,9 @@ def reprice_preview(conn) -> dict:
     """What re-pricing every existing invoice at today's prices would do, without doing it."""
     plan = _reprice_plan(conn)
     changed = [p for p in plan if p["changed"]]
+    saved = {r[0] for r in conn.execute("SELECT historyOfId FROM FranchiseInvoice WHERE historyOfId IS NOT NULL")}
     return {"invoices": changed, "unchangedCount": len(plan) - len(changed),
+            "historyToSave": sum(1 for p in plan if p["invoice"]["id"] not in saved),
             "oldTotal": _money(sum(p["oldTotal"] for p in changed)),
             "newTotal": _money(sum(p["newTotal"] for p in changed))}
 
@@ -1037,9 +1083,13 @@ def reprice_invoices(conn) -> dict:
     """Re-prices every existing invoice (paid ones too) at today's prices. Quantities, dates,
     GST rate and payment status stay as they are. Returns how many invoices changed and the
     total before and after."""
-    plan = [p for p in _reprice_plan(conn) if p["changed"]]
+    everything = _reprice_plan(conn)
+    plan = [p for p in everything if p["changed"]]
     now = now_db()
     try:
+        history = 0
+        for p in everything:  # every invoice is saved as <number>_history before anything changes
+            history += 1 if _snapshot_history(conn, p["invoice"]) else 0
         for p in plan:
             for line in p["lines"]:
                 conn.execute("UPDATE FranchiseInvoiceLine SET ratePerKg = ?, amount = ? WHERE id = ?",
@@ -1050,7 +1100,7 @@ def reprice_invoices(conn) -> dict:
         conn.rollback()
         raise
     conn.commit()
-    return {"count": len(plan), "oldTotal": _money(sum(p["oldTotal"] for p in plan)),
+    return {"count": len(plan), "history": history, "oldTotal": _money(sum(p["oldTotal"] for p in plan)),
             "newTotal": _money(sum(p["newTotal"] for p in plan))}
 
 
@@ -1079,7 +1129,7 @@ def payment_summary(conn, days: int | None = DEFAULT_SUMMARY_DAYS) -> dict:
     ensure_schema(conn)
     start = _window_start(days)
     rows = conn.execute(
-        "SELECT paymentStatus, total, invoiceDate FROM FranchiseInvoice WHERE status != 'DELETED'"
+        "SELECT paymentStatus, total, invoiceDate FROM FranchiseInvoice WHERE " + _LIVE
         + (" AND invoiceDate >= ?" if start else ""),
         (start,) if start else (),
     ).fetchall()
@@ -1089,6 +1139,12 @@ def payment_summary(conn, days: int | None = DEFAULT_SUMMARY_DAYS) -> dict:
         "unpaidAmount": _money(sum(r["total"] for r in unpaid)),
         "oldestUnpaidDays": max((_days_since(r["invoiceDate"]) for r in unpaid), default=None),
     }
+
+
+def _refuse_if_history(invoice: dict) -> None:
+    if invoice["status"] == STATUS_HISTORY:
+        raise ValueError(f"{invoice['invoiceNumber']} is a history copy, so it has no payment status. "
+                         f"Mark the live invoice paid or unpaid instead.")
 
 
 def _refuse_if_deleted(invoice: dict) -> None:
@@ -1121,7 +1177,7 @@ def restore_invoice(conn, invoice_id) -> dict:
     if invoice["status"] != STATUS_DELETED:
         raise ValueError(f"Invoice {invoice['invoiceNumber']} is not deleted.")
     conn.execute("UPDATE FranchiseInvoice SET status = ?, deletedAt = NULL, deletedById = NULL, updatedAt = ? WHERE id = ?",
-                 (STATUS_SHIPPED, now_db(), invoice_id))
+                 (STATUS_HISTORY if invoice.get("historyOfId") else STATUS_SHIPPED, now_db(), invoice_id))
     conn.commit()
     return invoice
 
@@ -1139,6 +1195,7 @@ def mark_paid(conn, invoice_id, paid_on: str | None = None) -> dict:
     if invoice is None:
         raise LookupError(invoice_id)
     _refuse_if_deleted(invoice)
+    _refuse_if_history(invoice)
     conn.execute("UPDATE FranchiseInvoice SET paymentStatus = ?, paidOn = ?, updatedAt = ? WHERE id = ?",
                  (PAID, _date(paid_on), now_db(), invoice_id))
     conn.commit()
@@ -1151,6 +1208,7 @@ def mark_unpaid(conn, invoice_id) -> dict:
     if invoice is None:
         raise LookupError(invoice_id)
     _refuse_if_deleted(invoice)
+    _refuse_if_history(invoice)
     conn.execute("UPDATE FranchiseInvoice SET paymentStatus = ?, paidOn = NULL, updatedAt = ? WHERE id = ?",
                  (UNPAID, now_db(), invoice_id))
     conn.commit()
@@ -1168,7 +1226,7 @@ def update_invoice(conn, invoice_id, gst, removed_line_ids: set[str], added_kgs:
     if invoice is None:
         raise LookupError(invoice_id)
     _refuse_if_deleted(invoice)
-    if invoice["paymentStatus"] == PAID:
+    if invoice["paymentStatus"] == PAID and invoice["status"] != STATUS_HISTORY:
         raise ValueError("This invoice is marked paid. Mark it unpaid first if it needs changing.")
     gst_rate = parse_gst(gst)
     date_key = _date(invoice_date) if (invoice_date or "").strip() else invoice["invoiceDate"]
@@ -1264,7 +1322,7 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str) 
     franchise_id limits it to one outlet; None means every outlet. Spend is the
     invoice total, GST included."""
     ensure_schema(conn)
-    where, params = ["invoiceDate >= ?", "invoiceDate <= ?", "status != 'DELETED'"], [date_from, date_to]
+    where, params = ["invoiceDate >= ?", "invoiceDate <= ?", _LIVE], [date_from, date_to]
     if franchise_id:
         where.append("franchiseId = ?")
         params.append(franchise_id)

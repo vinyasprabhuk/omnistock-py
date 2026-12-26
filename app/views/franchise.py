@@ -65,6 +65,7 @@ def index():
         gst_rates=svc.GST_RATES, gst_labels=svc.GST_LABELS, today=today_key(),
         kitchen_whatsapp=svc.get_kitchen_whatsapp(conn),
         deleted_invoices=svc.list_deleted_invoices(conn) if is_admin else [],
+        history_invoices=svc.list_history_invoices(conn),
         pending_requests=svc.list_requests(conn, status=svc.REQ_PENDING) if is_admin else [],
         past_requests=(svc.list_requests(conn, exclude_pending=True, limit=20) if is_admin else []),
         my_requests=(svc.list_requests(conn, user_id=g.user["id"], limit=20) if not is_admin else []),
@@ -348,8 +349,9 @@ def reprice_apply():
         flash("Tick the box to confirm first.", "error")
         return redirect(url_for("franchise_admin.reprice"))
     result = svc.reprice_invoices(g.conn)
-    flash(f"{result['count']} invoice{'s' if result['count'] != 1 else ''} re-priced. Their combined total went from "
-          f"{result['oldTotal']:,.2f} to {result['newTotal']:,.2f}.", "success")
+    flash(f"{result['count']} invoice{'s' if result['count'] != 1 else ''} re-priced (combined total "
+          f"{result['oldTotal']:,.2f} to {result['newTotal']:,.2f}). {result['history']} saved as <number>_history "
+          f"under Invoice history on the Franchise Transfer page, as they were before.", "success")
     return redirect(url_for("franchise_admin.reprice"))
 
 
