@@ -6,10 +6,15 @@ before_request RBAC in app/__init__.py already blocks non-admins from any
 explicit self-documentation)."""
 from __future__ import annotations
 
-from flask import Blueprint, flash, g, redirect, render_template, request, url_for
+import os
+from datetime import datetime
+
+from flask import Blueprint, current_app, flash, g, redirect, render_template, request, send_file, url_for
 
 from app.security import require_role
 from app.services import admin as admin_service
+from app.services.backup import BackupError, make_snapshot, remove_file
+from app.db import _db_path
 from app.services import franchise as franchise_service
 from app.services.audit_log import distinct_users, query_events
 from app.services import branding as branding_service
@@ -43,12 +48,58 @@ def hub():
         {"href": "/admin/franchise", "label": "Franchise Setup", "desc": "Outlets, the dishes you supply and their food cost, shipments"},
         {"href": "/admin/wastage-menu", "label": "Wastage Menu", "desc": "Add or remove the dish buttons on the Wastage page"},
         {"href": "/admin/users", "label": "Users", "desc": "Create logins, assign roles and branches"},
+        {"href": "/admin/backup", "label": "Database Backup", "desc": "Download a copy of all your data before big changes"},
         {"href": "/admin/status", "label": "System Status", "desc": "Database health check"},
         {"href": "/admin/audit-log", "label": "Audit Log", "desc": "Who did what, when -- every write action across every role"},
         {"href": "/admin/import", "label": "Import Existing Excel", "desc": "One-time import from your old workbook"},
         {"href": "/admin/branding", "label": "Branding", "desc": "App name, logo, and theme"},
     ]
     return render_template("admin/hub.html", links=links)
+
+
+# --- Backup ---
+
+def _file_size_text(path: str) -> str:
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return "not found"
+    return f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024 else f"{max(size // 1024, 1)} KB"
+
+
+@bp.route("/backup")
+@require_role("ADMIN")
+def backup():
+    return render_template(
+        "admin/backup.html",
+        db_size=_file_size_text(_db_path()),
+        audit_size=_file_size_text(current_app.config["AUDIT_DB_PATH"]),
+    )
+
+
+def _send_backup(source_path: str, label: str):
+    try:
+        snapshot = make_snapshot(source_path)
+    except BackupError as e:
+        flash(str(e), "error")
+        return redirect(url_for("admin.backup"))
+    name = f"{label}-{datetime.now().strftime('%Y-%m-%d-%H%M')}.db"
+    response = send_file(snapshot, as_attachment=True, download_name=name, mimetype="application/octet-stream",
+                         max_age=0)
+    response.call_on_close(lambda: remove_file(snapshot))
+    return response
+
+
+@bp.route("/backup/database", methods=["POST"])
+@require_role("ADMIN")
+def backup_database():
+    return _send_backup(_db_path(), "omnistock-database")
+
+
+@bp.route("/backup/audit-log", methods=["POST"])
+@require_role("ADMIN")
+def backup_audit_log():
+    return _send_backup(current_app.config["AUDIT_DB_PATH"], "omnistock-audit-log")
 
 
 # --- Items ---

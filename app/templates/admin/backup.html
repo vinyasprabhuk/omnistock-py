@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Database Backup - {{ branding.appName }}{% endblock %}
+{% block content %}
+<h1>Database Backup</h1>
+<p class="text-muted">A backup is a single file with all your data: items, prices, recipes, franchise outlets and invoices, users. Download one before any big change, and keep it somewhere safe (your computer, Google Drive). Taking a backup does not change anything and is safe to do while people are using the app.</p>
+
+<div class="card" style="max-width:640px;">
+  <h2>Main database</h2>
+  <p class="text-muted">Everything the app runs on. Current size: {{ db_size }}.</p>
+  <form method="post" action="{{ url_for('admin.backup_database') }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-primary">Download database backup</button>
+  </form>
+</div>
+
+<div class="card" style="max-width:640px;">
+  <h2>Audit log</h2>
+  <p class="text-muted">The record of who did what and when. Kept in its own file. Current size: {{ audit_size }}.</p>
+  <form method="post" action="{{ url_for('admin.backup_audit_log') }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-secondary">Download audit log backup</button>
+  </form>
+</div>
+
+<div class="card" style="max-width:640px;">
+  <h2>If something goes wrong</h2>
+  <p class="text-muted" style="margin:0;">Send the downloaded file to whoever looks after the server (or to Claude) and ask for it to be restored. Do not edit the file.</p>
+</div>
+{% endblock %}
