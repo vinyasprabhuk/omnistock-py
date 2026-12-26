@@ -31,6 +31,10 @@
   {% if invoice.paymentStatus == 'PAID' %}<p style="margin:0;"><span class="badge badge-success">Paid</span> Payment received{% if invoice.paidOn %} on {{ invoice.paidOn }}{% endif %}.</p>
   {% else %}<p style="margin:0;"><span class="badge badge-danger">Unpaid</span> {{ invoice.daysUnpaid }} day{{ '' if invoice.daysUnpaid == 1 else 's' }} since the invoice date.</p>{% endif %}
 </div>
+{% elif invoice.status == 'HISTORY' %}
+<div class="card invoice-sheet no-print" style="margin-bottom:12px;">
+  <p style="margin:0;"><span class="badge badge-muted">History</span> This is a saved copy of <strong>{{ invoice.invoiceNumber[:-8] if invoice.invoiceNumber.endswith('_history') else invoice.invoiceNumber }}</strong> as it was before it was re-priced. You can edit it. It is not counted in any total, payment summary or dashboard.</p>
+</div>
 {% elif invoice.status == 'DELETED' %}
 <div class="card invoice-sheet no-print" style="margin-bottom:12px;">
   <div class="flex-row" style="justify-content:space-between;">
@@ -75,8 +79,8 @@
     </div>
     <div style="text-align:right;">
       <p style="margin:0;">
-        {% if invoice.status == 'DELETED' %}<span class="badge badge-danger">Deleted</span>{% else %}<span class="badge badge-success">{{ invoice.status | title }}</span>{% endif %}
-        {% if invoice.status == 'DELETED' %}{% elif invoice.paymentStatus == 'PAID' %}<span class="badge badge-success">Paid</span>{% else %}<span class="badge badge-danger">Unpaid</span>{% endif %}
+        {% if invoice.status == 'DELETED' %}<span class="badge badge-danger">Deleted</span>{% elif invoice.status == 'HISTORY' %}<span class="badge badge-muted">History</span>{% else %}<span class="badge badge-success">{{ invoice.status | title }}</span>{% endif %}
+        {% if invoice.status in ('DELETED', 'HISTORY') %}{% elif invoice.paymentStatus == 'PAID' %}<span class="badge badge-success">Paid</span>{% else %}<span class="badge badge-danger">Unpaid</span>{% endif %}
       </p>
       <p class="text-muted" style="margin:6px 0 0;">Date: {{ invoice.invoiceDate }}</p>
       <p class="text-muted" style="margin:2px 0 0;">{{ invoice.shipmentName }}</p>

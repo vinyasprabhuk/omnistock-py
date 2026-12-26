@@ -283,6 +283,48 @@
   {% else %}<p class="text-muted" style="margin-top:12px;">No invoices to show.</p>{% endif %}
 </div>
 
+{% if history_invoices %}
+<div class="card">
+  <details>
+    <summary style="cursor:pointer;font-weight:700;">Invoice history ({{ history_invoices | length }})</summary>
+    <p class="text-muted" style="font-size:0.85rem;">Copies of invoices as they were before they were re-priced, named like INV-0001_history. You can edit or download them. They are not counted in any total, payment summary or dashboard.</p>
+    <form method="post" action="{{ url_for('franchise.download_many') }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="scope" value="selected">
+      <div class="flex-row" style="align-items:flex-end;margin:8px 0;">
+        <label class="field" style="width:auto;margin:0;"><span>Download ticked as</span>
+          <select name="fmt"><option value="pdf">PDF</option><option value="xlsx">Excel</option><option value="csv">CSV</option></select>
+        </label>
+        <button type="submit" class="btn btn-sm">Download ticked</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:32px;"></th><th>Invoice</th><th>Date</th><th>Outlet</th><th class="num">Items</th><th class="num">Total (old prices)</th><th></th></tr></thead>
+          <tbody>
+            {% for i in history_invoices %}
+            <tr>
+              <td><input type="checkbox" name="ids" value="{{ i.id }}" aria-label="Tick {{ i.invoiceNumber }}" style="width:auto;"></td>
+              <td><a href="{{ url_for('franchise.invoice', invoice_id=i.id) }}">{{ i.invoiceNumber }}</a></td>
+              <td>{{ i.invoiceDate }}</td>
+              <td>{{ i.franchiseName }}</td>
+              <td class="num">{{ i.lineCount }}</td>
+              <td class="num">{{ i.total | money_grouped }}</td>
+              <td style="white-space:nowrap;">
+                <a href="{{ url_for('franchise.edit', invoice_id=i.id) }}" class="btn btn-sm">Edit</a>
+                <a href="{{ url_for('franchise.download_one', invoice_id=i.id, fmt='pdf') }}" class="btn btn-sm">PDF</a>
+                <a href="{{ url_for('franchise.download_one', invoice_id=i.id, fmt='xlsx') }}" class="btn btn-sm">Excel</a>
+                <a href="{{ url_for('franchise.download_one', invoice_id=i.id, fmt='csv') }}" class="btn btn-sm">CSV</a>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </form>
+  </details>
+</div>
+{% endif %}
+
 {% if deleted_invoices %}
 <div class="card">
   <details>
