@@ -330,3 +330,27 @@ class TestInvoiceHistory:
         client = full_app.test_client()
         login(client, username, password)
         assert client.get(f"/{outlet['slug']}/invoices/{hist_id}").status_code == 404
+
+
+class TestLinesFollowTheItemsGroup:
+    def test_moving_an_item_to_grocery_fixes_its_old_invoice_lines_and_kg_totals(self, full_db_conn):
+        d = _setup(full_db_conn)
+        user = make_user(full_db_conn, "ADMIN", None)[0]
+        # an item that started life as a "dish" (as the bought-in items did), then was moved to grocery
+        milk = svc.create_dish(full_db_conn, d["outlet"], "Pricing Milk", "79")
+        inv_id = svc.create_invoice(full_db_conn, user, d["outlet"], d["shipment"], "2026-12-05", "0",
+                                    {d["dish"]: "10", milk: "10"})
+        assert svc.shipment_days(full_db_conn, None, "2026-12-01", "2026-12-31")["kg"] == 20   # milk counted as kg
+        svc.update_dish(full_db_conn, milk, "Pricing Milk", "79", kind="GROCERY")
+        lines = {l["dishName"]: l["kind"] for l in svc.get_invoice(full_db_conn, inv_id)["lines"]}
+        assert lines == {"Pongal": "DISH", "Pricing Milk": "GROCERY"}
+        assert svc.shipment_days(full_db_conn, None, "2026-12-01", "2026-12-31")["kg"] == 10   # only the dish is kg
+
+    def test_saving_an_item_again_in_its_group_syncs_old_lines(self, full_db_conn):
+        d = _setup(full_db_conn)
+        user = make_user(full_db_conn, "ADMIN", None)[0]
+        inv_id = svc.create_invoice(full_db_conn, user, d["outlet"], d["shipment"], "2026-12-05", "0", {d["grocery"]: "2"})
+        full_db_conn.execute("UPDATE FranchiseInvoiceLine SET kind = 'DISH' WHERE invoiceId = ?", (inv_id,))
+        full_db_conn.commit()
+        svc.update_dish(full_db_conn, d["grocery"], "Pricing Cylinder", "50", kind="GROCERY")
+        assert svc.get_invoice(full_db_conn, inv_id)["lines"][0]["kind"] == "GROCERY"

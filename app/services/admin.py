@@ -122,25 +122,50 @@ def delete_department(conn: sqlite3.Connection, department_id: str) -> None:
     conn.commit()
 
 
+USER_ROLES = ("ADMIN", "MANAGER", "STORE", "KITCHEN", "DEPARTMENT_LEAD", "VIEWER", "FRANCHISEE")
+MIN_PASSWORD_LENGTH = 6
+
+
 def create_user(conn: sqlite3.Connection, name: str, email: str, password: str,
                  role: str, branch_id: str | None, department_id: str | None = None,
                  franchise_id: str | None = None) -> None:
     """A FRANCHISEE login belongs to one franchise outlet (franchise_id) rather than
     a branch; raises ValueError, fit to show, if it has none."""
     from app.services import franchise as franchise_service
+    name, username = (name or "").strip(), (email or "").strip().lower()
+    if role not in USER_ROLES:
+        raise ValueError("Choose a role for this user.")
+    if not name:
+        raise ValueError("Enter the user's name.")
+    if not username:
+        raise ValueError("Enter a username for the login.")
+    if len(password or "") < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"The password must be at least {MIN_PASSWORD_LENGTH} characters.")
+    if conn.execute("SELECT 1 FROM User WHERE lower(email) = ?", (username,)).fetchone():
+        raise ValueError(f"The username {username} is already taken (it may belong to a deactivated user). "
+                         f"Choose a different one.")
     if role == "FRANCHISEE" and franchise_service.get_outlet(conn, franchise_id or "") is None:
         raise ValueError("Choose the franchise outlet this login belongs to.")
+    if role not in ("ADMIN", "FRANCHISEE") and not branch_id:
+        raise ValueError("Choose a branch for this user.")
+    if role == "DEPARTMENT_LEAD" and not department_id:
+        raise ValueError("Choose the department this Department Lead leads.")
     password_hash = hash_password(password)
     user_id = new_id()
-    conn.execute(
-        "INSERT INTO User (id, name, email, passwordHash, role, branchId, departmentId, active, createdAt, updatedAt) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-        (user_id, name.strip(), email.strip().lower(), password_hash, role,
-         None if role in ("ADMIN", "FRANCHISEE") else branch_id,
-         department_id if role == "DEPARTMENT_LEAD" else None, now_db(), now_db()),
-    )
-    if role == "FRANCHISEE":
-        franchise_service.link_user_to_outlet(conn, user_id, franchise_id)
+    try:
+        conn.execute(
+            "INSERT INTO User (id, name, email, passwordHash, role, branchId, departmentId, active, createdAt, updatedAt) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            (user_id, name, username, password_hash, role,
+             None if role in ("ADMIN", "FRANCHISEE") else branch_id,
+             department_id if role == "DEPARTMENT_LEAD" else None, now_db(), now_db()),
+        )
+        if role == "FRANCHISEE":
+            franchise_service.link_user_to_outlet(conn, user_id, franchise_id)
+    except sqlite3.IntegrityError as e:
+        conn.rollback()
+        raise ValueError("That user could not be created: the username, branch or department is not valid or is already "
+                         "in use.") from e
     conn.commit()
 
 
