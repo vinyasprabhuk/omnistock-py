@@ -638,6 +638,10 @@ def update_dish(conn, dish_id, name, cost, kind=_KEEP, recipe_id=_KEEP, margin=_
     conn.execute(
         "UPDATE FranchiseDish SET name = ?, costPerKg = ?, kind = ?, recipeId = ?, marginPct = ?, updatedAt = ? WHERE id = ?",
         (name, cost_value, kind, recipe_id, margin_value, now_db(), dish_id))
+    # Lines already on invoices and requests follow the item's group, so a grocery item is counted
+    # by quantity (not as kg) everywhere, including invoices made before it was moved.
+    for table in ("FranchiseInvoiceLine", "FranchiseRequestLine"):
+        conn.execute(f"UPDATE {table} SET kind = ? WHERE dishId = ? AND kind != ?", (kind, dish_id, kind))
     conn.commit()
     return dish["franchiseId"]
 
