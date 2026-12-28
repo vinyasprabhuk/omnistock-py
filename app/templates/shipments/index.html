@@ -78,21 +78,64 @@
 <div class="card"><p class="text-muted" style="margin:0;">No shipments between {{ date_from }} and {{ date_to }}.</p></div>
 {% else %}
 <div class="card">
+  <h2 style="margin-bottom:2px;">Daily spend trend</h2>
+  <p class="text-muted" style="font-size:0.85rem;margin-top:0;">Each bar is one date: the total spend of everything shipped that day, GST included. The dashed line is the average for the dates that had shipments ({{ trend.average | money_grouped }}). Hover a bar for the numbers.</p>
+  <div class="js-bar-chart" style="display:flex;align-items:flex-start;gap:4px;overflow-x:auto;padding-top:4px;position:relative;">
+    {% for d in trend.days %}
+    <div style="flex:0 0 auto;width:{{ 26 if trend.days | length <= 31 else 18 }}px;">
+      <div style="position:relative;height:{{ trend.height }}px;border-bottom:1px solid var(--border);">
+        {% if d.height > 0 %}<div style="position:absolute;left:2px;right:2px;top:{{ d.top }}px;height:{{ d.height }}px;background:var(--primary);border-radius:2px 2px 0 0;"></div>{% endif %}
+        {% if loop.first or true %}<div style="position:absolute;left:0;right:0;top:{{ trend.averageTop }}px;border-top:1px dashed var(--danger);opacity:0.7;pointer-events:none;"></div>{% endif %}
+        <div class="js-chart-bar" style="position:absolute;inset:0;cursor:default;" data-label="{{ d.label }}" data-value-fmt="{{ d.tip }}"></div>
+      </div>
+      <div class="text-muted" style="font-size:0.68rem;text-align:center;line-height:1.1;padding-top:3px;">{{ d.short }}<br>{{ d.weekday }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="text-muted" style="font-size:0.78rem;margin:6px 0 0;">Tallest bar: {{ trend.max | money_grouped }}.</p>
+</div>
+
+<div class="card">
   <h2>Day by day</h2>
+  <p class="text-muted" style="font-size:0.85rem;">{{ shipment_names | join(' + ') }} = total shipment for the date.</p>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Date</th><th class="num">Shipments</th><th class="num">Kg</th><th class="num">Before GST</th><th class="num">GST</th><th class="num">Spend</th></tr></thead>
+      <thead>
+        <tr>
+          <th rowspan="2">Date</th>
+          {% for n in shipment_names %}<th class="num" colspan="2" style="text-align:center;">{{ n }}</th>{% endfor %}
+          <th class="num" colspan="2" style="text-align:center;">Total shipment</th>
+          <th class="num" rowspan="2">GST</th>
+        </tr>
+        <tr>
+          {% for n in shipment_names %}<th class="num">Kg</th><th class="num">Spend</th>{% endfor %}
+          <th class="num">Kg</th><th class="num">Spend</th>
+        </tr>
+      </thead>
       <tbody>
         {% for day in data.days %}
         <tr>
           <td><a href="#day-{{ day.date }}">{{ day.weekday }}, {{ day.date }}</a></td>
-          <td class="num">{{ day.invoices | length }}</td>
-          <td class="num">{{ day.kg | fmt }}</td>
-          <td class="num">{{ day.subtotal | money_grouped }}</td>
-          <td class="num">{{ day.gstAmount | money_grouped }}</td>
+          {% for n in shipment_names %}
+          {% set p = day.parts[n] %}
+          <td class="num">{{ p.kg | fmt if p.count else '&ndash;' | safe }}</td>
+          <td class="num">{{ p.total | money_grouped if p.count else '&ndash;' | safe }}</td>
+          {% endfor %}
+          <td class="num"><strong>{{ day.kg | fmt }}</strong></td>
           <td class="num"><strong>{{ day.total | money_grouped }}</strong></td>
+          <td class="num text-muted">{{ day.gstAmount | money_grouped }}</td>
         </tr>
         {% endfor %}
+        <tr>
+          <td><strong>Total</strong></td>
+          {% for n in shipment_names %}
+          <td class="num"><strong>{{ ship_totals[n].kg | fmt }}</strong></td>
+          <td class="num"><strong>{{ ship_totals[n].total | money_grouped }}</strong></td>
+          {% endfor %}
+          <td class="num"><strong>{{ data.kg | fmt }}</strong></td>
+          <td class="num"><strong>{{ data.total | money_grouped }}</strong></td>
+          <td class="num text-muted">{{ data.gstAmount | money_grouped }}</td>
+        </tr>
       </tbody>
     </table>
   </div>
@@ -156,3 +199,5 @@
 {% endif %}
 {% endif %}
 {% endblock %}
+
+{% block scripts %}<script src="{{ url_for('static', filename='js/dashboard-charts.js') }}"></script>{% endblock %}

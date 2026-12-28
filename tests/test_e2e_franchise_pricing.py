@@ -354,3 +354,53 @@ class TestLinesFollowTheItemsGroup:
         full_db_conn.commit()
         svc.update_dish(full_db_conn, d["grocery"], "Pricing Cylinder", "50", kind="GROCERY")
         assert svc.get_invoice(full_db_conn, inv_id)["lines"][0]["kind"] == "GROCERY"
+
+
+class TestShipmentsTrend:
+    def _day(self, conn, d, outlet, morning, evening, date_key, kg_m, kg_e):
+        user = make_user(conn, "ADMIN", None)[0]
+        a = svc.create_invoice(conn, user, outlet, morning, date_key, "0", {d["dish"]: str(kg_m)})
+        b = svc.create_invoice(conn, user, outlet, evening, date_key, "0", {d["dish"]: str(kg_e)})
+        return a, b
+
+    def test_the_trend_is_one_bar_per_date_with_the_days_total_spend(self, full_app, full_db_conn):
+        d = _setup(full_db_conn)
+        evening = svc.create_shipment(full_db_conn, "Pricing Evening")
+        self._day(full_db_conn, d, d["outlet"], d["shipment"], evening, "2026-12-05", 10, 5)     # 73.80/kg -> 1,107.00
+        client = _admin(full_app, full_db_conn)
+        html = client.get("/shipments?from=2026-12-04&to=2026-12-06").get_data(as_text=True)
+        assert "Daily spend trend" in html
+        assert "Total spend: \u20b91,107.00" in html and "15 kg" in html and "2 shipments" in html
+        assert html.count('class="js-chart-bar"') == 3        # 4th and 6th are shown empty
+        assert "No shipment" in html
+        # the trend itself never splits morning and evening
+        trend_part = html[html.index("Daily spend trend"):html.index("Day by day")]
+        assert "Pricing Morning" not in trend_part and "Pricing Evening" not in trend_part
+
+    def test_day_by_day_table_still_adds_morning_and_evening_into_the_total(self, full_app, full_db_conn):
+        d = _setup(full_db_conn)
+        evening = svc.create_shipment(full_db_conn, "Pricing Evening")
+        self._day(full_db_conn, d, d["outlet"], d["shipment"], evening, "2026-12-05", 10, 5)
+        html = _admin(full_app, full_db_conn).get("/shipments?from=2026-12-01&to=2026-12-10").get_data(as_text=True)
+        assert "Total shipment" in html and "738.00" in html and "369.00" in html and "1,107.00" in html
+
+    def test_a_day_with_only_one_shipment_shows_a_dash_for_the_other(self, full_app, full_db_conn):
+        d = _setup(full_db_conn)
+        evening = svc.create_shipment(full_db_conn, "Pricing Evening")
+        user = make_user(full_db_conn, "ADMIN", None)[0]
+        svc.create_invoice(full_db_conn, user, d["outlet"], d["shipment"], "2026-12-05", "0", {d["dish"]: "2"})
+        svc.create_invoice(full_db_conn, user, d["outlet"], evening, "2026-12-06", "0", {d["dish"]: "3"})
+        html = _admin(full_app, full_db_conn).get("/shipments?from=2026-12-01&to=2026-12-10").get_data(as_text=True)
+        assert html.count("&ndash;") >= 4
+
+    def test_a_franchisee_sees_the_trend_for_their_own_outlet(self, full_app, full_db_conn):
+        d = _setup(full_db_conn)
+        evening = svc.create_shipment(full_db_conn, "Pricing Evening")
+        self._day(full_db_conn, d, d["outlet"], d["shipment"], evening, "2026-12-05", 10, 5)
+        outlet = svc.get_outlet(full_db_conn, d["outlet"])
+        user_id, username, password = make_user(full_db_conn, "FRANCHISEE", None)
+        svc.link_user_to_outlet(full_db_conn, user_id, d["outlet"])
+        client = full_app.test_client()
+        login(client, username, password)
+        html = client.get(f"/{outlet['slug']}?from=2026-12-01&to=2026-12-10").get_data(as_text=True)
+        assert "Daily spend trend" in html and "1,107.00" in html
