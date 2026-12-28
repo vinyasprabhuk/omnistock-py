@@ -14,9 +14,10 @@
       {% for sh in shipments %}<option value="{{ sh.id }}" {{ 'selected' if sh.id == scope.shipmentId else '' }}>{{ sh.name }}</option>{% endfor %}
     </select>
   </label>
+  <label class="field" style="width:auto;margin:0;"><span>Margin % to use (optional)</span><input type="number" name="margin" value="{{ scope.margin }}" min="0" max="1000" step="0.01" placeholder="each dish's own" style="width:150px;"></label>
   <button type="submit" class="btn btn-sm">Show invoices</button>
-  {% if scope['from'] or scope['to'] or scope.shipmentId %}<a href="{{ url_for('franchise_admin.reprice') }}" class="btn btn-sm">Clear</a>{% endif %}
-  <span class="text-muted" style="font-size:0.82rem;flex-basis:100%;">Example: from 2026-11-29 to 2026-12-03 for those days, or one date plus its Morning Shipment. Then untick any invoice you want to leave alone.</span>
+  {% if scope['from'] or scope['to'] or scope.shipmentId or scope.margin %}<a href="{{ url_for('franchise_admin.reprice') }}" class="btn btn-sm">Clear</a>{% endif %}
+  <span class="text-muted" style="font-size:0.82rem;flex-basis:100%;">Example: from 2026-11-29 to 2026-12-03 for those days, or one date plus its Morning Shipment. Leave <strong>Margin %</strong> empty to use each dish's own margin from Franchise Setup, or type one (for example {{ default_margin | fmt }}) to price every recipe dish at that margin. Then untick any invoice you want to leave alone.</span>
 </form>
 
 {% if preview.invoices %}
@@ -25,7 +26,8 @@
   <input type="hidden" name="from" value="{{ scope['from'] }}">
   <input type="hidden" name="to" value="{{ scope['to'] }}">
   <input type="hidden" name="shipmentId" value="{{ scope.shipmentId }}">
-  <p><strong>{{ preview.invoices | length }}</strong> invoice{{ '' if preview.invoices | length == 1 else 's' }} here would change
+  <input type="hidden" name="margin" value="{{ scope.margin }}">
+  <p>{% if scope.margin %}At a <strong>{{ scope.margin }}%</strong> margin: {% endif %}<strong>{{ preview.invoices | length }}</strong> invoice{{ '' if preview.invoices | length == 1 else 's' }} here would change
      ({{ preview.unchangedCount }} already match). Ticked: <strong class="js-ticked">{{ preview.invoices | length }}</strong>.
      Combined total of these: <strong>{{ preview.oldTotal | money_grouped }}</strong> now &rarr; <strong>{{ preview.newTotal | money_grouped }}</strong> after.</p>
   <div class="table-wrap">

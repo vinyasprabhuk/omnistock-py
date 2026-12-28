@@ -470,3 +470,40 @@ class TestInvoiceListShowsEverything:
         assert "Invoices <span" in html and "(60)" in html
         assert oldest_number in html
         assert html.count('name="ids"') == 60
+
+
+class TestRepriceAtAGivenMargin:
+    def _invoice_with_dish_margin(self, conn, dish_margin):
+        d = _setup(conn)
+        conn.execute("UPDATE FranchiseDish SET marginPct = ? WHERE id = ?", (dish_margin, d["dish"]))
+        conn.commit()
+        user = make_user(conn, "ADMIN", None)[0]
+        inv_id = svc.create_invoice(conn, user, d["outlet"], d["shipment"], "2026-12-01", "0", {d["dish"]: "10", d["grocery"]: "2"})
+        return d, inv_id
+
+    def test_the_margin_box_prices_recipe_dishes_at_that_margin_not_the_dishs_own(self, full_db_conn):
+        d, inv_id = self._invoice_with_dish_margin(full_db_conn, 40)           # made at 40%: 60 x 1.40 = 84.00
+        assert svc.get_invoice(full_db_conn, inv_id)["lines"][0]["ratePerKg"] == 84.0
+        assert svc.reprice_preview(full_db_conn)["invoices"] == []              # the dish itself is still 40%
+        preview = svc.reprice_preview(full_db_conn, margin=23)
+        assert [p["newTotal"] for p in preview["invoices"]] == [838.0]          # 10 x 73.80 + 2 x 50
+        result = svc.reprice_invoices(full_db_conn, [inv_id], margin=23)
+        inv = svc.get_invoice(full_db_conn, inv_id)
+        assert result["count"] == 1 and inv["lines"][0]["ratePerKg"] == 73.8 and inv["total"] == 838.0
+        assert inv["lines"][1]["ratePerKg"] == 50                               # grocery keeps its set price
+
+    def test_the_page_takes_the_margin_and_reports_it(self, full_app, full_db_conn):
+        d, inv_id = self._invoice_with_dish_margin(full_db_conn, 40)
+        client = _admin(full_app, full_db_conn)
+        page = client.get("/admin/franchise/reprice?margin=23").get_data(as_text=True)
+        assert "At a <strong>23%</strong> margin" in page and f'value="{inv_id}"' in page
+        html = _post(client, "/admin/franchise/reprice", confirm="yes", ids=[inv_id], margin="23").get_data(as_text=True)
+        assert "re-priced at a 23% margin" in html
+        assert svc.get_invoice(full_db_conn, inv_id)["total"] == 838.0
+
+    def test_a_bad_margin_is_explained(self, full_app, full_db_conn):
+        d, inv_id = self._invoice_with_dish_margin(full_db_conn, 40)
+        client = _admin(full_app, full_db_conn)
+        assert "Margin % must be a number" in client.get("/admin/franchise/reprice?margin=abc").get_data(as_text=True)
+        html = _post(client, "/admin/franchise/reprice", confirm="yes", ids=[inv_id], margin="-5").get_data(as_text=True)
+        assert "Margin %" in html and svc.get_invoice(full_db_conn, inv_id)["total"] != 838.0

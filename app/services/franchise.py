@@ -1044,11 +1044,13 @@ def list_history_invoices(conn, limit: int = 200) -> list[dict]:
 
 
 def _reprice_plan(conn, date_from: str | None = None, date_to: str | None = None,
-                  shipment_id: str | None = None, invoice_ids: list[str] | None = None) -> list[dict]:
+                  shipment_id: str | None = None, invoice_ids: list[str] | None = None,
+                  margin: float | None = None) -> list[dict]:
     """For every invoice that is not deleted: what each line would cost at today's price (recipe
     cost + margin for dishes, the set price for grocery and utility items), and the new totals.
     A line whose item has been removed or can't be priced keeps its old rate. The invoices can be
-    narrowed to a date range (inclusive), one shipment, or an explicit list of ids."""
+    narrowed to a date range (inclusive), one shipment, or an explicit list of ids. margin (a %) prices
+    every recipe-based dish at that margin instead of the dish's own margin."""
     ensure_schema(conn)
     rates: dict[str, dict] = {}
     plan = []
@@ -1075,6 +1077,8 @@ def _reprice_plan(conn, date_from: str | None = None, date_to: str | None = None
         for line in inv["lines"]:
             dish = outlet_rates.get(line["dishId"])
             rate = dish["rate"] if dish and dish["rate"] is not None else None
+            if margin is not None and dish and dish["kind"] == KIND_DISH and dish.get("recipeCostPerKg") is not None:
+                rate = _money(dish["recipeCostPerKg"] * (1 + margin / 100))
             if rate is None:
                 rate = line["ratePerKg"]
                 kept_old.append(line["dishName"])
@@ -1088,10 +1092,10 @@ def _reprice_plan(conn, date_from: str | None = None, date_to: str | None = None
 
 
 def reprice_preview(conn, date_from: str | None = None, date_to: str | None = None,
-                    shipment_id: str | None = None) -> dict:
+                    shipment_id: str | None = None, margin: float | None = None) -> dict:
     """What re-pricing the invoices in scope (all, or a date range / one shipment) at today's prices
     would do, without doing it."""
-    plan = _reprice_plan(conn, date_from, date_to, shipment_id)
+    plan = _reprice_plan(conn, date_from, date_to, shipment_id, margin=margin)
     changed = [p for p in plan if p["changed"]]
     saved = {r[0] for r in conn.execute("SELECT historyOfId FROM FranchiseInvoice WHERE historyOfId IS NOT NULL")}
     return {"invoices": changed, "unchangedCount": len(plan) - len(changed),
@@ -1100,11 +1104,16 @@ def reprice_preview(conn, date_from: str | None = None, date_to: str | None = No
             "newTotal": _money(sum(p["newTotal"] for p in changed))}
 
 
-def reprice_invoices(conn, invoice_ids: list[str] | None = None) -> dict:
+def parse_margin(raw: str | float | None) -> float | None:
+    """The 'margin % to use' box: None when blank, else a number from 0 up to MAX_MARGIN."""
+    return _number(raw, "Margin %", MAX_MARGIN)
+
+
+def reprice_invoices(conn, invoice_ids: list[str] | None = None, margin: float | None = None) -> dict:
     """Re-prices invoices (paid ones too) at today's prices: every one, or only invoice_ids.
     Quantities, dates, GST rate and payment status stay as they are. Returns how many invoices
     changed and the total before and after."""
-    everything = _reprice_plan(conn, invoice_ids=invoice_ids)
+    everything = _reprice_plan(conn, invoice_ids=invoice_ids, margin=margin)
     plan = [p for p in everything if p["changed"]]
     now = now_db()
     try:

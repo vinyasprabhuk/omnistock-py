@@ -336,39 +336,53 @@ def _failed(e: Exception, outlet_id: str | None = None):
 
 
 def _reprice_scope() -> dict:
-    return {"from": _date_arg("from"), "to": _date_arg("to"), "shipmentId": request.values.get("shipmentId", "")}
+    return {"from": _date_arg("from"), "to": _date_arg("to"), "shipmentId": request.values.get("shipmentId", ""),
+            "margin": (request.values.get("margin") or "").strip()}
+
+
+def _reprice_back(scope: dict):
+    return redirect(url_for("franchise_admin.reprice", **{k: v for k, v in scope.items() if v}))
 
 
 @admin_bp.route("/reprice", methods=["GET"])
 @require_role("ADMIN")
 def reprice():
-    """Preview of re-pricing invoices at today's prices (nothing changes here): all of them, or a date
-    range / one shipment, with a tick box per invoice."""
+    """Preview of re-pricing invoices (nothing changes here): all of them, or a date range / one shipment,
+    at today's prices or at one margin %, with a tick box per invoice."""
     scope = _reprice_scope()
+    try:
+        margin = svc.parse_margin(scope["margin"])
+    except ValueError as e:
+        flash(str(e), "error")
+        scope["margin"], margin = "", None
     return render_template(
         "admin/franchise_reprice.html",
-        preview=svc.reprice_preview(g.conn, scope["from"] or None, scope["to"] or None, scope["shipmentId"] or None),
-        shipments=svc.list_shipments(g.conn), scope=scope)
+        preview=svc.reprice_preview(g.conn, scope["from"] or None, scope["to"] or None, scope["shipmentId"] or None, margin),
+        shipments=svc.list_shipments(g.conn), scope=scope, default_margin=svc.DEFAULT_MARGIN)
 
 
 @admin_bp.route("/reprice", methods=["POST"])
 @require_role("ADMIN")
 def reprice_apply():
     scope = _reprice_scope()
-    back = redirect(url_for("franchise_admin.reprice", **{k: v for k, v in (("from", scope["from"]), ("to", scope["to"]),
-                                                                          ("shipmentId", scope["shipmentId"])) if v}))
     ids = request.form.getlist("ids")
     if request.form.get("confirm") != "yes":
         flash("Tick the box to confirm first.", "error")
-        return back
+        return _reprice_back(scope)
     if not ids:
         flash("Tick at least one invoice to re-price.", "error")
-        return back
-    result = svc.reprice_invoices(g.conn, ids)
-    flash(f"{result['count']} invoice{'s' if result['count'] != 1 else ''} re-priced (combined total "
+        return _reprice_back(scope)
+    try:
+        margin = svc.parse_margin(scope["margin"])
+    except ValueError as e:
+        flash(str(e), "error")
+        return _reprice_back(scope)
+    result = svc.reprice_invoices(g.conn, ids, margin)
+    flash(f"{result['count']} invoice{'s' if result['count'] != 1 else ''} re-priced"
+          f"{f' at a {margin:g}% margin' if margin is not None else ''} (combined total "
           f"{result['oldTotal']:,.2f} to {result['newTotal']:,.2f}). {result['history']} saved as <number>_history "
           f"under Invoice history on the Franchise Transfer page, as they were before.", "success")
-    return back
+    return _reprice_back(scope)
 
 
 @admin_bp.route("/business", methods=["POST"])
