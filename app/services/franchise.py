@@ -1043,15 +1043,30 @@ def list_history_invoices(conn, limit: int = 200) -> list[dict]:
         "WHERE i.status = 'HISTORY' ORDER BY i.invoiceDate, i.invoiceNumber LIMIT ?", (limit,))]
 
 
-def _reprice_plan(conn) -> list[dict]:
+def _reprice_plan(conn, date_from: str | None = None, date_to: str | None = None,
+                  shipment_id: str | None = None, invoice_ids: list[str] | None = None) -> list[dict]:
     """For every invoice that is not deleted: what each line would cost at today's price (recipe
     cost + margin for dishes, the set price for grocery and utility items), and the new totals.
-    A line whose item has been removed or can't be priced keeps its old rate."""
+    A line whose item has been removed or can't be priced keeps its old rate. The invoices can be
+    narrowed to a date range (inclusive), one shipment, or an explicit list of ids."""
     ensure_schema(conn)
     rates: dict[str, dict] = {}
     plan = []
-    for inv_row in conn.execute("SELECT id FROM FranchiseInvoice WHERE " + _LIVE + " "
-                                "ORDER BY invoiceDate, invoiceNumber"):
+    where, params = [_LIVE], []
+    if date_from:
+        where.append("invoiceDate >= ?")
+        params.append(_date(date_from))
+    if date_to:
+        where.append("invoiceDate <= ?")
+        params.append(_date(date_to))
+    if shipment_id:
+        where.append("shipmentId = ?")
+        params.append(shipment_id)
+    if invoice_ids is not None:
+        where.append("id IN (" + ",".join("?" * len(invoice_ids)) + ")" if invoice_ids else "0")
+        params += list(invoice_ids)
+    for inv_row in conn.execute("SELECT id FROM FranchiseInvoice WHERE " + " AND ".join(where) + " "
+                                "ORDER BY invoiceDate, invoiceNumber", params):
         inv = get_invoice(conn, inv_row["id"])
         if inv["franchiseId"] not in rates:
             rates[inv["franchiseId"]] = {d["id"]: d for d in list_dishes(conn, inv["franchiseId"] or "")}
@@ -1072,9 +1087,11 @@ def _reprice_plan(conn) -> list[dict]:
     return plan
 
 
-def reprice_preview(conn) -> dict:
-    """What re-pricing every existing invoice at today's prices would do, without doing it."""
-    plan = _reprice_plan(conn)
+def reprice_preview(conn, date_from: str | None = None, date_to: str | None = None,
+                    shipment_id: str | None = None) -> dict:
+    """What re-pricing the invoices in scope (all, or a date range / one shipment) at today's prices
+    would do, without doing it."""
+    plan = _reprice_plan(conn, date_from, date_to, shipment_id)
     changed = [p for p in plan if p["changed"]]
     saved = {r[0] for r in conn.execute("SELECT historyOfId FROM FranchiseInvoice WHERE historyOfId IS NOT NULL")}
     return {"invoices": changed, "unchangedCount": len(plan) - len(changed),
@@ -1083,11 +1100,11 @@ def reprice_preview(conn) -> dict:
             "newTotal": _money(sum(p["newTotal"] for p in changed))}
 
 
-def reprice_invoices(conn) -> dict:
-    """Re-prices every existing invoice (paid ones too) at today's prices. Quantities, dates,
-    GST rate and payment status stay as they are. Returns how many invoices changed and the
-    total before and after."""
-    everything = _reprice_plan(conn)
+def reprice_invoices(conn, invoice_ids: list[str] | None = None) -> dict:
+    """Re-prices invoices (paid ones too) at today's prices: every one, or only invoice_ids.
+    Quantities, dates, GST rate and payment status stay as they are. Returns how many invoices
+    changed and the total before and after."""
+    everything = _reprice_plan(conn, invoice_ids=invoice_ids)
     plan = [p for p in everything if p["changed"]]
     now = now_db()
     try:
