@@ -58,7 +58,7 @@ def index():
     return render_template(
         "franchise/index.html", outlets=svc.list_outlets(conn), outlet=outlet,
         dishes=svc.list_dishes(conn, outlet["id"]) if outlet else [], shipments=shipments, shipment_id=shipment_id,
-        invoices=svc.list_invoices(conn, limit=200 if (date_from or date_to) else 50, days=days, payment=payment,
+        invoices=svc.list_invoices(conn, limit=svc.MAX_EXPORT, days=days, payment=payment,
                                    date_from=date_from or None, date_to=date_to or None),
         payment=payment, days=days, date_from=date_from, date_to=date_to, export_formats=export.FORMATS,
         summary=svc.payment_summary(conn, days), summary_days=svc.SUMMARY_DAYS,
