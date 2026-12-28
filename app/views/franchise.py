@@ -335,24 +335,40 @@ def _failed(e: Exception, outlet_id: str | None = None):
     return _back(outlet_id)
 
 
+def _reprice_scope() -> dict:
+    return {"from": _date_arg("from"), "to": _date_arg("to"), "shipmentId": request.values.get("shipmentId", "")}
+
+
 @admin_bp.route("/reprice", methods=["GET"])
 @require_role("ADMIN")
 def reprice():
-    """Preview of re-pricing every existing invoice at today's prices (nothing changes here)."""
-    return render_template("admin/franchise_reprice.html", preview=svc.reprice_preview(g.conn))
+    """Preview of re-pricing invoices at today's prices (nothing changes here): all of them, or a date
+    range / one shipment, with a tick box per invoice."""
+    scope = _reprice_scope()
+    return render_template(
+        "admin/franchise_reprice.html",
+        preview=svc.reprice_preview(g.conn, scope["from"] or None, scope["to"] or None, scope["shipmentId"] or None),
+        shipments=svc.list_shipments(g.conn), scope=scope)
 
 
 @admin_bp.route("/reprice", methods=["POST"])
 @require_role("ADMIN")
 def reprice_apply():
+    scope = _reprice_scope()
+    back = redirect(url_for("franchise_admin.reprice", **{k: v for k, v in (("from", scope["from"]), ("to", scope["to"]),
+                                                                          ("shipmentId", scope["shipmentId"])) if v}))
+    ids = request.form.getlist("ids")
     if request.form.get("confirm") != "yes":
         flash("Tick the box to confirm first.", "error")
-        return redirect(url_for("franchise_admin.reprice"))
-    result = svc.reprice_invoices(g.conn)
+        return back
+    if not ids:
+        flash("Tick at least one invoice to re-price.", "error")
+        return back
+    result = svc.reprice_invoices(g.conn, ids)
     flash(f"{result['count']} invoice{'s' if result['count'] != 1 else ''} re-priced (combined total "
           f"{result['oldTotal']:,.2f} to {result['newTotal']:,.2f}). {result['history']} saved as <number>_history "
           f"under Invoice history on the Franchise Transfer page, as they were before.", "success")
-    return redirect(url_for("franchise_admin.reprice"))
+    return back
 
 
 @admin_bp.route("/business", methods=["POST"])

@@ -210,7 +210,7 @@ class TestRepriceExistingInvoices:
     def test_apply_reprices_every_invoice_including_paid_and_keeps_quantities(self, full_app, full_db_conn):
         d, inv_id = self._old_invoice(full_db_conn, paid=True)
         client = _admin(full_app, full_db_conn)
-        html = _post(client, "/admin/franchise/reprice", confirm="yes").get_data(as_text=True)
+        html = _post(client, "/admin/franchise/reprice", confirm="yes", ids=[inv_id]).get_data(as_text=True)
         assert "1 invoice re-priced" in html
         inv = svc.get_invoice(full_db_conn, inv_id)
         assert [(l["qtyKg"], l["ratePerKg"], l["amount"]) for l in inv["lines"]] == [(10, 73.8, 738.0), (2, 50, 100.0)]
@@ -221,12 +221,13 @@ class TestRepriceExistingInvoices:
     def test_needs_the_confirm_box_and_admin(self, full_app, full_db_conn, branch_id):
         d, inv_id = self._old_invoice(full_db_conn)
         client = _admin(full_app, full_db_conn)
-        assert "Tick the box" in _post(client, "/admin/franchise/reprice").get_data(as_text=True)
+        assert "Tick the box" in _post(client, "/admin/franchise/reprice", ids=[inv_id]).get_data(as_text=True)
+        assert "Tick at least one" in _post(client, "/admin/franchise/reprice", confirm="yes").get_data(as_text=True)
         assert svc.get_invoice(full_db_conn, inv_id)["total"] == 1155.0
         other = full_app.test_client()
         _, username, password = make_user(full_db_conn, "MANAGER", branch_id)
         login(other, username, password)
-        resp = other.post("/admin/franchise/reprice", data={"_csrf_token": csrf_token(other), "confirm": "yes"})
+        resp = other.post("/admin/franchise/reprice", data={"_csrf_token": csrf_token(other), "confirm": "yes", "ids": [inv_id]})
         assert resp.status_code in (302, 403) and svc.get_invoice(full_db_conn, inv_id)["total"] == 1155.0
 
     def test_an_item_that_cannot_be_priced_or_was_removed_keeps_its_old_rate(self, full_app, full_db_conn):
@@ -404,3 +405,50 @@ class TestShipmentsTrend:
         login(client, username, password)
         html = client.get(f"/{outlet['slug']}?from=2026-12-01&to=2026-12-10").get_data(as_text=True)
         assert "Daily spend trend" in html and "1,107.00" in html
+
+
+class TestRepriceSelected:
+    def _three(self, conn):
+        """Three invoices made while the dish was a fixed 100/kg: 1 Dec morning, 1 Dec evening, 5 Dec morning."""
+        d = _setup(conn)
+        conn.execute("UPDATE FranchiseDish SET recipeId = NULL, costPerKg = 100 WHERE id = ?", (d["dish"],))
+        conn.commit()
+        user = make_user(conn, "ADMIN", None)[0]
+        evening = svc.create_shipment(conn, "Pricing Evening")
+        a = svc.create_invoice(conn, user, d["outlet"], d["shipment"], "2026-12-01", "0", {d["dish"]: "10"})
+        b = svc.create_invoice(conn, user, d["outlet"], evening, "2026-12-01", "0", {d["dish"]: "10"})
+        c = svc.create_invoice(conn, user, d["outlet"], d["shipment"], "2026-12-05", "0", {d["dish"]: "10"})
+        conn.execute("UPDATE FranchiseDish SET recipeId = ?, marginPct = 23 WHERE id = ?", (d["recipe"], d["dish"]))
+        conn.commit()
+        return d, evening, a, b, c
+
+    def test_filter_by_date_range_and_shipment(self, full_db_conn):
+        d, evening, a, b, c = self._three(full_db_conn)
+        both_days = svc.reprice_preview(full_db_conn, "2026-12-01", "2026-12-03")
+        assert sorted(p["invoice"]["id"] for p in both_days["invoices"]) == sorted([a, b])
+        morning_only = svc.reprice_preview(full_db_conn, shipment_id=d["shipment"])
+        assert sorted(p["invoice"]["id"] for p in morning_only["invoices"]) == sorted([a, c])
+        one = svc.reprice_preview(full_db_conn, "2026-12-05", "2026-12-05", d["shipment"])
+        assert [p["invoice"]["id"] for p in one["invoices"]] == [c]
+
+    def test_only_the_ticked_invoices_change_and_only_they_get_a_history_copy(self, full_app, full_db_conn):
+        d, evening, a, b, c = self._three(full_db_conn)
+        client = _admin(full_app, full_db_conn)
+        html = _post(client, "/admin/franchise/reprice", confirm="yes", ids=[a, c]).get_data(as_text=True)
+        assert "2 invoices re-priced" in html
+        assert svc.get_invoice(full_db_conn, a)["total"] == 738.0 and svc.get_invoice(full_db_conn, c)["total"] == 738.0
+        assert svc.get_invoice(full_db_conn, b)["total"] == 1000.0           # not ticked: untouched
+        assert sorted(h["originalNumber"] for h in svc.list_history_invoices(full_db_conn)) == sorted(
+            [svc.get_invoice(full_db_conn, a)["invoiceNumber"], svc.get_invoice(full_db_conn, c)["invoiceNumber"]])
+
+    def test_the_page_lists_the_filtered_invoices_with_tick_boxes(self, full_app, full_db_conn):
+        d, evening, a, b, c = self._three(full_db_conn)
+        html = _admin(full_app, full_db_conn).get(
+            f"/admin/franchise/reprice?from=2026-12-01&to=2026-12-03&shipmentId={d['shipment']}").get_data(as_text=True)
+        assert f'value="{a}"' in html and f'value="{b}"' not in html and f'value="{c}"' not in html
+        assert "Pricing Morning" in html and "Show invoices" in html
+
+    def test_an_unknown_id_is_ignored(self, full_db_conn):
+        d, evening, a, b, c = self._three(full_db_conn)
+        assert svc.reprice_invoices(full_db_conn, ["nope"])["count"] == 0
+        assert svc.get_invoice(full_db_conn, a)["total"] == 1000.0

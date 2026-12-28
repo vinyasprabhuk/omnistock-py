@@ -3,20 +3,41 @@
 {% block content %}
 <p><a href="{{ url_for('franchise_admin.setup') }}">&larr; Back to Franchise Setup</a></p>
 <h1>Re-price existing invoices</h1>
-<p class="text-muted" style="max-width:760px;">This recalculates every invoice already made, <strong>paid ones too</strong>, at today's prices: the recipe cost plus your margin % for dishes, and the price you set for grocery and utility items. Quantities, dates, GST rate and payment status stay as they are. Items that can't be priced, or that were removed from the outlet's list, keep their old rate. Before anything changes, every invoice is also saved as a copy named like <strong>INV-0001_history</strong> with its old amounts; you can edit and download those under "Invoice history" on the Franchise Transfer page, and they are not counted in any total. Take a database backup first too (Admin &gt; Database Backup).</p>
+<p class="text-muted" style="max-width:760px;">This recalculates invoices already made, <strong>paid ones too</strong>, at today's prices: the recipe cost plus your margin % for dishes, and the price you set for grocery and utility items. Quantities, dates, GST rate and payment status stay as they are. Items that can't be priced, or that were removed from the outlet's list, keep their old rate. Before anything changes, each invoice you re-price is also saved (once) as a copy named like <strong>INV-0001_history</strong> with its old amounts; you can edit and download those under "Invoice history" on the Franchise Transfer page, and they are not counted in any total. Take a database backup first too (Admin &gt; Database Backup).</p>
+
+<form method="get" class="card flex-row" style="align-items:flex-end;max-width:900px;">
+  <label class="field" style="width:auto;margin:0;"><span>From date</span><input type="date" name="from" value="{{ scope['from'] }}"></label>
+  <label class="field" style="width:auto;margin:0;"><span>To date</span><input type="date" name="to" value="{{ scope['to'] }}"></label>
+  <label class="field" style="width:auto;margin:0;"><span>Shipment</span>
+    <select name="shipmentId">
+      <option value="">All shipments</option>
+      {% for sh in shipments %}<option value="{{ sh.id }}" {{ 'selected' if sh.id == scope.shipmentId else '' }}>{{ sh.name }}</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="btn btn-sm">Show invoices</button>
+  {% if scope['from'] or scope['to'] or scope.shipmentId %}<a href="{{ url_for('franchise_admin.reprice') }}" class="btn btn-sm">Clear</a>{% endif %}
+  <span class="text-muted" style="font-size:0.82rem;flex-basis:100%;">Example: from 2026-11-29 to 2026-12-03 for those days, or one date plus its Morning Shipment. Then untick any invoice you want to leave alone.</span>
+</form>
 
 {% if preview.invoices %}
-<div class="card">
-  <p><strong>{{ preview.invoices | length }}</strong> invoice{{ '' if preview.invoices | length == 1 else 's' }} would change
-     ({{ preview.unchangedCount }} already match). {{ preview.historyToSave }} invoice{{ '' if preview.historyToSave == 1 else 's' }} will be saved as _history copies. Combined total: <strong>{{ preview.oldTotal | money_grouped }}</strong> now &rarr; <strong>{{ preview.newTotal | money_grouped }}</strong> after.</p>
+<form method="post" action="{{ url_for('franchise_admin.reprice_apply') }}" class="card" data-reprice-form>
+  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="from" value="{{ scope['from'] }}">
+  <input type="hidden" name="to" value="{{ scope['to'] }}">
+  <input type="hidden" name="shipmentId" value="{{ scope.shipmentId }}">
+  <p><strong>{{ preview.invoices | length }}</strong> invoice{{ '' if preview.invoices | length == 1 else 's' }} here would change
+     ({{ preview.unchangedCount }} already match). Ticked: <strong class="js-ticked">{{ preview.invoices | length }}</strong>.
+     Combined total of these: <strong>{{ preview.oldTotal | money_grouped }}</strong> now &rarr; <strong>{{ preview.newTotal | money_grouped }}</strong> after.</p>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Invoice</th><th>Date</th><th>Outlet</th><th>Payment</th><th class="num">Old total</th><th class="num">New total</th><th class="num">Change</th><th>Notes</th></tr></thead>
+      <thead><tr><th style="width:32px;"><input type="checkbox" class="js-tick-all" checked aria-label="Tick all" style="width:auto;"></th><th>Invoice</th><th>Date</th><th>Shipment</th><th>Outlet</th><th>Payment</th><th class="num">Old total</th><th class="num">New total</th><th class="num">Change</th><th>Notes</th></tr></thead>
       <tbody>
         {% for p in preview.invoices %}
         <tr>
+          <td><input type="checkbox" name="ids" value="{{ p.invoice.id }}" class="js-tick" checked aria-label="Re-price {{ p.invoice.invoiceNumber }}" style="width:auto;"></td>
           <td><a href="{{ url_for('franchise.invoice', invoice_id=p.invoice.id) }}">{{ p.invoice.invoiceNumber }}</a></td>
           <td>{{ p.invoice.invoiceDate }}</td>
+          <td>{{ p.invoice.shipmentName }}</td>
           <td>{{ p.invoice.franchiseName }}</td>
           <td>{{ 'Paid' if p.invoice.paymentStatus == 'PAID' else 'Unpaid' }}</td>
           <td class="num">{{ p.oldTotal | money_grouped }}</td>
@@ -28,13 +49,21 @@
       </tbody>
     </table>
   </div>
-  <form method="post" action="{{ url_for('franchise_admin.reprice_apply') }}" style="margin-top:14px;">
-    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-    <label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" name="confirm" value="yes" style="width:auto;"> I have a backup and want to change these {{ preview.invoices | length }} invoices (the old versions are kept as _history).</label>
-    <button type="submit" class="btn btn-primary" style="margin-top:10px;">Re-price {{ preview.invoices | length }} invoice{{ '' if preview.invoices | length == 1 else 's' }}</button>
-  </form>
-</div>
+  <label style="display:flex;gap:8px;align-items:center;margin-top:14px;"><input type="checkbox" name="confirm" value="yes" style="width:auto;"> I have a backup and want to change the ticked invoices (the old versions are kept as _history).</label>
+  <button type="submit" class="btn btn-primary" style="margin-top:10px;">Re-price the ticked invoices</button>
+</form>
+<script>
+  (function () {
+    var form = document.querySelector('[data-reprice-form]');
+    if (!form) return;
+    var all = form.querySelector('.js-tick-all'), out = form.querySelector('.js-ticked');
+    var boxes = function () { return form.querySelectorAll('.js-tick'); };
+    function count() { out.textContent = form.querySelectorAll('.js-tick:checked').length; }
+    all.addEventListener('change', function () { boxes().forEach(function (b) { b.checked = all.checked; }); count(); });
+    form.addEventListener('change', function (e) { if (e.target.classList.contains('js-tick')) count(); });
+  })();
+</script>
 {% else %}
-<div class="card"><p>Nothing to change: every invoice already matches today's prices{% if preview.unchangedCount %} ({{ preview.unchangedCount }} checked){% endif %}.</p></div>
+<div class="card"><p>Nothing to change here: every invoice{% if scope['from'] or scope['to'] or scope.shipmentId %} in this selection{% endif %} already matches today's prices{% if preview.unchangedCount %} ({{ preview.unchangedCount }} checked){% endif %}.</p></div>
 {% endif %}
 {% endblock %}
