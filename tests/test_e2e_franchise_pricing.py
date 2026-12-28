@@ -452,3 +452,21 @@ class TestRepriceSelected:
         d, evening, a, b, c = self._three(full_db_conn)
         assert svc.reprice_invoices(full_db_conn, ["nope"])["count"] == 0
         assert svc.get_invoice(full_db_conn, a)["total"] == 1000.0
+
+
+class TestInvoiceListShowsEverything:
+    def test_more_than_fifty_invoices_are_all_listed_including_the_oldest(self, full_app, full_db_conn):
+        d = _setup(full_db_conn)
+        user = make_user(full_db_conn, "ADMIN", None)[0]
+        from app.dates import today_key, shift_date_key
+        first = None
+        for i in range(60):
+            day = shift_date_key(today_key(), -(i % 25))
+            inv_id = svc.create_invoice(full_db_conn, user, d["outlet"], d["shipment"], day, "0", {d["dish"]: "1"})
+            if i == 24:
+                first = inv_id           # a 24-day-old invoice, among the oldest
+        oldest_number = svc.get_invoice(full_db_conn, first)["invoiceNumber"]
+        html = _admin(full_app, full_db_conn).get("/franchise?days=30").get_data(as_text=True)
+        assert "Invoices <span" in html and "(60)" in html
+        assert oldest_number in html
+        assert html.count('name="ids"') == 60

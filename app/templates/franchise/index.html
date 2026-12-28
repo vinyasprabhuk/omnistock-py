@@ -207,7 +207,7 @@
 
 <div class="card">
   <div class="flex-row" style="justify-content:space-between;align-items:flex-end;">
-    <h2 style="margin:0;">Invoices</h2>
+    <h2 style="margin:0;">Invoices <span class="text-muted" style="font-size:0.85rem;font-weight:400;">({{ invoices | length }}{{ ' shown, the newest 500' if invoices | length >= 500 else '' }})</span></h2>
     <form method="get" class="flex-row" style="align-items:flex-end;">
       <input type="hidden" name="franchiseId" value="{{ outlet.id if outlet else '' }}">
       <input type="hidden" name="shipmentId" value="{{ shipment_id }}">
