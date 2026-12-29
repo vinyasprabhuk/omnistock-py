@@ -46,11 +46,17 @@
 </div>
 {% endif %}
 
-<div class="card-grid" style="grid-template-columns:repeat(auto-fit, minmax(170px,1fr));margin-bottom:16px;">
+<div class="card-grid card-grid-4 stat-fit" style="margin-bottom:18px;">
   <div class="card stat">
     <div class="stat-label">Total spend (with GST)</div>
     <div class="stat-value">{{ data.total | money_grouped }}</div>
   </div>
+  {% for part in part_totals %}
+  <div class="card stat">
+    <div class="stat-label">{{ part.title }} (with GST)</div>
+    <div class="stat-value">{{ part.total | money_grouped }}</div>
+  </div>
+  {% endfor %}
   <div class="card stat">
     <div class="stat-label">Before GST</div>
     <div class="stat-value">{{ data.subtotal | money_grouped }}</div>
