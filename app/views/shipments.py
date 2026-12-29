@@ -50,10 +50,11 @@ def _shipment_names(conn, data: dict) -> list[str]:
 def _split_days(data: dict, names: list[str]) -> None:
     """Gives every day its kg and spend per shipment, so morning + evening = the day's total."""
     for day in data["days"]:
-        parts = {n: {"kg": 0.0, "total": 0.0, "count": 0} for n in names}
+        parts = {n: {"kg": 0.0, "otherQty": 0.0, "total": 0.0, "count": 0} for n in names}
         for inv in day["invoices"]:
             part = parts[inv["shipmentName"]]
             part["kg"] += inv["kg"]
+            part["otherQty"] += inv.get("otherQty", 0.0)
             part["total"] += inv["total"]
             part["count"] += 1
         day["parts"] = parts
@@ -93,6 +94,7 @@ def _split_parts(data: dict) -> None:
         splits = []
         for inv in day["invoices"]:
             inv["sections"] = svc.invoice_sections(inv["lines"])
+            inv["fullSections"] = svc.invoice_sections(inv.get("allLines", inv["lines"]))   # the whole invoice
             splits.append(_part_spend(inv))
         day["split"] = {part: round(sum(s[part] for s in splits), 2) for part in PARTS}
 
@@ -120,8 +122,11 @@ def _trend(data: dict, part: str) -> dict:
         height = round(total / top * CHART_HEIGHT, 1)
         if count:
             tip = f"<strong>{part}: \u20b9{total:,.2f}</strong><br>"
+            qty = f"{_part_kg(by_date[k]['invoices'], part):,.2f}".rstrip("0").rstrip(".")
             if part != GROCERY:
-                tip += f"{_part_kg(by_date[k]['invoices'], part):,.2f}".rstrip("0").rstrip(".") + " kg \u00b7 "
+                tip += qty + " kg \u00b7 "
+            elif any("allLines" in inv for inv in by_date[k]["invoices"]):   # filtered to ticked items
+                tip += "Qty " + qty + " \u00b7 "
             tip += f"{count} shipment{'' if count == 1 else 's'}"
         else:
             tip = "No shipment" if k not in by_date else f"No {part.lower()}"
@@ -132,6 +137,19 @@ def _trend(data: dict, part: str) -> dict:
     average = sum(spending) / len(spending) if spending else 0.0
     return {"days": days, "height": CHART_HEIGHT, "average": round(average, 2), "sum": round(sum(spending), 2),
             "averageTop": round(CHART_HEIGHT - average / top * CHART_HEIGHT, 1), "max": round(top, 2)}
+
+
+def _item_quantities(data: dict) -> list[dict]:
+    """How much of each item was sent in the period (only the ticked ones when filtered)."""
+    found: dict[str, dict] = {}
+    for day in data["days"]:
+        for inv in day["invoices"]:
+            for line in inv["lines"]:
+                item = found.setdefault(svc.item_key(line["dishName"]), {
+                    "name": line["dishName"], "section": line["section"], "qty": 0.0,
+                    "unit": "" if line["section"] == GROCERY else "kg"})
+                item["qty"] = round(item["qty"] + line["qtyKg"], 3)
+    return sorted(found.values(), key=lambda i: (PARTS.index(i["section"]), i["name"].lower()))
 
 
 def _picked_items() -> list[str]:
@@ -163,6 +181,7 @@ def _render(outlet: dict | None, linked: bool = True):
         _split_days(data, names)
         _split_parts(data)
         ship_totals = {n: {"kg": round(sum(d["parts"][n]["kg"] for d in data["days"]), 3),
+                           "otherQty": round(sum(d["parts"][n]["otherQty"] for d in data["days"]), 3),
                            "total": round(sum(d["parts"][n]["total"] for d in data["days"]), 2)} for n in names}
     trends = [{"title": title, "part": part, **_trend(data, part)} for part, title in TRENDS] if data and data["days"] else []
     endpoint, where = ("shipments.outlet", {"slug": outlet["slug"]}) if outlet else ("shipments.index", {})
@@ -175,6 +194,9 @@ def _render(outlet: dict | None, linked: bool = True):
         item_groups=svc.item_choices(conn, outlet["id"] if outlet else None) if linked else [],
         picked={svc.item_key(name) for name in picked}, picked_names=picked, item_key=svc.item_key,
         show_all_url=url_for(endpoint, **where, **{"from": date_from, "to": date_to}),
+        chips=[{"name": name, "url": url_for(endpoint, **where, **{"from": date_from, "to": date_to},
+                                             item=[other for other in picked if other != name])} for name in picked],
+        item_qty=_item_quantities(data) if data else [],
         date_from=date_from, date_to=date_to, gst_labels=svc.GST_LABELS, here=here,
         shipment_names=names, trends=trends, ship_totals=ship_totals,
         part_totals=_part_totals(data) if data else [],

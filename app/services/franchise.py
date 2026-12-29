@@ -1440,9 +1440,11 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str, 
     franchise_id limits it to one outlet; None means every outlet. Spend is the
     invoice total, GST included.
 
-    only_items (item_key names) limits everything to those items: each invoice keeps
-    just their lines, its subtotal, GST and total are worked out from those, and an
-    invoice with none of them is left out. Nothing saved is changed."""
+    only_items (item_key names) limits the amounts to those items: each invoice's "lines",
+    subtotal, GST and total cover just them, and an invoice with none is left out. The
+    invoice as saved stays available as allLines and fullSubtotal, fullGstAmount and
+    fullTotal. otherQty is the quantity of grocery and utility items among them, which
+    kg (dishes only) doesn't count. Nothing saved is changed."""
     ensure_schema(conn)
     where, params = ["invoiceDate >= ?", "invoiceDate <= ?", _LIVE], [date_from, date_to]
     if franchise_id:
@@ -1463,7 +1465,10 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str, 
 
     if only_items:
         for inv in invoices:
-            lines[inv["id"]] = [l for l in lines.get(inv["id"], []) if item_key(l["dishName"]) in only_items]
+            inv["allLines"] = lines.get(inv["id"], [])
+            inv["fullSubtotal"], inv["fullGstAmount"], inv["fullTotal"] = inv["subtotal"], inv["gstAmount"], inv["total"]
+            lines[inv["id"]] = [l for l in inv["allLines"] if item_key(l["dishName"]) in only_items]
+            inv["otherQty"] = round(sum(l["qtyKg"] for l in lines[inv["id"]] if l.get("kind", KIND_DISH) != KIND_DISH), 3)
             inv["subtotal"] = _money(sum(l["amount"] for l in lines[inv["id"]]))
             inv["gstAmount"] = _money(inv["subtotal"] * inv["gstRate"] / 100)
             inv["total"] = _money(inv["subtotal"] + inv["gstAmount"])
@@ -1474,12 +1479,13 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str, 
         inv["lines"] = lines.get(inv["id"], [])
         inv["kg"] = round(sum(l["qtyKg"] for l in inv["lines"] if l.get("kind", KIND_DISH) == KIND_DISH), 3)
         day = days.setdefault(inv["invoiceDate"], {"date": inv["invoiceDate"], "invoices": [], "kg": 0.0,
-                                                    "subtotal": 0.0, "gstAmount": 0.0, "total": 0.0})
+                                                    "subtotal": 0.0, "gstAmount": 0.0, "total": 0.0, "otherQty": 0.0})
         day["invoices"].append(inv)
         day["kg"] += inv["kg"]
         day["subtotal"] += inv["subtotal"]
         day["gstAmount"] += inv["gstAmount"]
         day["total"] += inv["total"]
+        day["otherQty"] = round(day["otherQty"] + inv.get("otherQty", 0.0), 3)
     for day in days.values():
         for key in ("kg", "subtotal", "gstAmount", "total"):
             day[key] = _money(day[key]) if key != "kg" else round(day[key], 3)
@@ -1489,6 +1495,7 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str, 
         "from": date_from, "to": date_to, "days": list(days.values()),
         "invoiceCount": len(invoices), "dayCount": len(days),
         "kg": round(sum(i["kg"] for i in invoices), 3),
+        "otherQty": round(sum(i.get("otherQty", 0.0) for i in invoices), 3),
         "subtotal": _money(sum(i["subtotal"] for i in invoices)),
         "gstAmount": _money(sum(i["gstAmount"] for i in invoices)),
         "total": _money(sum(i["total"] for i in invoices)),

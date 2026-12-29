@@ -386,8 +386,18 @@ def test_filtering_by_items_changes_the_cards_and_invoices_themselves(full_app, 
     one = _text(client, url + "&item=cylinder")                       # capitals don't matter
     assert "Total spend (with GST) \u20b92,100.00" in one and "Shipments / Invoices 1 " in one
     assert "Food cost (with GST) \u20b90.00" in one and "Before GST \u20b92,000.00" in one
-    assert "Kesari" not in one.split("Day by day", 1)[1].split("Price list", 1)[0]
-    assert "Total of ticked items \u20b92,100.00" in one
+    assert "Total of ticked items \u20b92,100.00" in one and "Showing: cylinder" in one
+    assert "View full invoice" in one and "View full invoice" not in everything
+    assert "Kg / Qty sent 2 " in one                                  # a grocery item's quantity shows too
+    html = client.get(url + "&item=Cylinder").get_data(as_text=True)
+    assert '<tr class="is-picked"><td>Cylinder</td>' in html and 'aria-label="Remove Cylinder"' in html
+
+    two = _text(client, url + "&item=Cylinder&item=Kesari")
+    assert "Cylinder 2 Item-wise" not in two and "Item-wise (2) Kesari 2 kg Cylinder 2 " in two
+    assert "2 kg + 2" in two                                          # day by day: dish kg and the other quantity
+    mixed = client.get(url + "&item=Cylinder&item=Kesari").get_data(as_text=True)
+    remove = re.search(r'href="([^"]+)" aria-label="Remove Cylinder"', mixed).group(1)
+    assert "item=Kesari" in remove and "item=Cylinder" not in remove
     assert re.search(r'id="day-[0-9-]+" open>', client.get(url + "&item=Cylinder").get_data(as_text=True))
 
     none = _text(client, url + "&item=Nothing")
@@ -404,3 +414,19 @@ def test_a_franchisee_can_only_filter_their_own_items(full_app, full_db_conn, se
     client = _franchisee(full_app, full_db_conn, setup_data["tnagar"])
     page = _text(client, f"/shipments?item=Kesari&item=Sambar")
     assert "Total spend (with GST) \u20b9600.00" in page and "Shipments / Invoices 1 " in page
+
+
+def test_view_full_invoice_shows_every_item_on_the_same_page(full_app, full_db_conn, setup_data):  # noqa: F811
+    d, today = setup_data, today_key()
+    _make_invoice(full_db_conn, d, date=today, gst="5", idli="10", sambar="4")      # 2000 + 602
+    client = _staff(full_app, full_db_conn, "ADMIN")
+    slug = svc.get_outlet(full_db_conn, d["outlet"])["slug"]
+    sambar = next(x["name"] for x in svc.list_dishes(full_db_conn, d["outlet"]) if "ambar" in x["name"])
+    html = client.get(f"/{slug}?from={today}&to={today}&item={sambar}").get_data(as_text=True)
+    day = html.split("Day by day", 1)[1]
+    ticked, full = day.split('<details class="full-invoice">', 1)
+    ticked = ticked.split('class="card day-card"', 1)[1]
+    full = full.split("</details>", 1)[0]
+    assert sambar in ticked and "Idl" not in ticked and "632.10" in ticked      # 602 + 5%
+    assert sambar in full and "Idl" in full and "2,732.10" in full
+    assert "target=" not in full                                                 # no new tab or window
