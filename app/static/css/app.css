@@ -467,3 +467,20 @@ tbody tr:hover td { background: var(--muted); }
 @media print {
   .card-grid-4, .card-grid-4.stat-fit { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+/* A day picked from a bar chart on Shipments */
+[id^="day-"] { scroll-margin-top: 76px; }
+.card.is-highlighted { border-color: var(--primary); outline: 3px solid var(--primary); outline-offset: 2px; }
+
+/* Shipments summary: nine money cards, the total twice as wide so the rows come out even */
+.card-grid-4.stat-fit.stat-nine { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.stat-nine > .stat:first-child { grid-column: span 2; }
+@media (min-width: 641px) and (max-width: 1024px) {
+  .card-grid-4.stat-fit.stat-nine { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .stat-nine > .stat:first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) { .card-grid-4.stat-fit.stat-nine { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media print {
+  .card-grid-4.stat-fit.stat-nine { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .stat-nine > .stat:first-child { grid-column: 1 / -1; }
+}

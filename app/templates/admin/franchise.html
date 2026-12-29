@@ -83,7 +83,10 @@
 
   <h3>{{ selected.name }} &mdash; {{ dishes | length }} dish{{ '' if dishes | length == 1 else 'es' }}</h3>
   <p class="text-muted" style="font-size:0.85rem;">Each dish is priced from its recipe: the cost of its ingredients per kg (Recipe page) plus your margin %. New dishes start at {{ default_margin | fmt }}%; change the margin of any dish. Invoices show only the final price per kg, never the cost or margin.</p>
-  {% for d in dishes %}
+  {% for part, part_title in (('Food', 'Dishes'), ('Lunch', 'Lunch items')) %}
+  {% set part_rows = dishes | selectattr('section', 'equalto', part) | list %}
+  {% if part_rows %}<h4 style="margin:14px 0 4px;">{{ part_title }} ({{ part_rows | length }})</h4>{% endif %}
+  {% for d in part_rows %}
   <form method="post" action="{{ url_for('franchise_admin.dish_update', dish_id=d.id) }}" class="flex-row" style="align-items:flex-end;padding:8px 0;border-top:1px solid var(--border);">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="franchiseId" value="{{ selected.id }}">
@@ -108,6 +111,7 @@
     {% if d.priceProblem %}<p class="text-danger" style="flex-basis:100%;margin:0;font-size:0.85rem;">Can't be priced: {{ d.priceProblem }}.</p>
     {% elif d.recipeMissing %}<p class="text-muted" style="flex-basis:100%;margin:0;font-size:0.82rem;">Cost may be a little low: no price yet for {{ d.recipeMissing | join(', ') }}.</p>{% endif %}
   </form>
+  {% endfor %}
   {% endfor %}
   {% if not dishes %}<p class="text-muted">No dishes for this outlet yet.</p>{% endif %}
 

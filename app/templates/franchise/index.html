@@ -18,8 +18,11 @@
     <table>
       <thead><tr><th>Dish</th><th class="num">Kg</th><th class="num">Cost per kg</th><th class="num">Amount</th></tr></thead>
       <tbody>
-        {% for l in r.lines %}
+        {% for s in r.sections %}
+        <tr class="invoice-section"><td colspan="4"><strong>{{ s.title }}</strong></td></tr>
+        {% for l in s.lines %}
         <tr><td>{{ l.dishName }}</td><td class="num">{{ l.qtyKg | fmt }}</td><td class="num">{{ l.ratePerKg | money_grouped }}</td><td class="num">{{ l.amount | money_grouped }}</td></tr>
+        {% endfor %}
         {% endfor %}
       </tbody>
     </table>
@@ -153,16 +156,17 @@
     </div>
   </div>
 
-  {% set dish_rows = dishes | selectattr('kind', 'equalto', 'DISH') | list %}
+  {% set dish_rows = dishes | selectattr('section', 'equalto', 'Food') | list %}
+  {% set lunch_rows = dishes | selectattr('section', 'equalto', 'Lunch') | list %}
   {% set grocery_rows = dishes | selectattr('kind', 'equalto', 'GROCERY') | list %}
-  {% for title, rows, unit in (('Dishes', dish_rows, 'kg'), ('Grocery and utility items', grocery_rows, '')) if rows %}
+  {% for title, rows, unit in (('Dishes', dish_rows, 'kg'), ('Lunch items', lunch_rows, 'kg'), ('Grocery and utility items', grocery_rows, '')) if rows %}
   <h3 style="margin:14px 0 6px;">{{ title }}</h3>
   <div class="table-wrap">
     <table>
       <thead><tr><th>{{ 'Dish' if unit else 'Item' }}</th><th class="num">{{ 'Price per kg' if unit else 'Price' }}</th><th class="num">{{ 'Qty (kg)' if unit else 'Qty' }}</th><th class="num">Amount</th></tr></thead>
       <tbody>
         {% for d in rows %}
-        <tr class="js-line" data-unit="{{ unit }}">
+        <tr class="js-line" data-unit="{{ unit }}" data-section="{{ d.section }}">
           <td>{{ d.name }}</td>
           {% if d.rate is none %}
           <td class="num text-danger" colspan="3">Can't be priced: {{ d.priceProblem }}. Ask an admin to fix it in Franchise Setup.</td>
