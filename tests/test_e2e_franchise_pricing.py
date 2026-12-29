@@ -370,12 +370,12 @@ class TestShipmentsTrend:
         self._day(full_db_conn, d, d["outlet"], d["shipment"], evening, "2026-12-05", 10, 5)     # 73.80/kg -> 1,107.00
         client = _admin(full_app, full_db_conn)
         html = client.get("/shipments?from=2026-12-04&to=2026-12-06").get_data(as_text=True)
-        assert "Daily spend trend" in html
-        assert "Total spend: \u20b91,107.00" in html and "15 kg" in html and "2 shipments" in html
+        assert "Daily food cost trend" in html
+        assert "Food: \u20b91,107.00" in html and "15 kg" in html and "2 shipments" in html
         assert html.count('class="js-chart-bar"') == 3        # 4th and 6th are shown empty
         assert "No shipment" in html
         # the trend itself never splits morning and evening
-        trend_part = html[html.index("Daily spend trend"):html.index("Day by day")]
+        trend_part = html[html.index("Daily food cost trend"):html.index("Day by day")]
         assert "Pricing Morning" not in trend_part and "Pricing Evening" not in trend_part
 
     def test_day_by_day_table_still_adds_morning_and_evening_into_the_total(self, full_app, full_db_conn):
@@ -404,7 +404,28 @@ class TestShipmentsTrend:
         client = full_app.test_client()
         login(client, username, password)
         html = client.get(f"/{outlet['slug']}?from=2026-12-01&to=2026-12-10").get_data(as_text=True)
-        assert "Daily spend trend" in html and "1,107.00" in html
+        assert "Daily food cost trend" in html and "1,107.00" in html
+
+
+class TestShipmentsTwoTrends:
+    def test_food_and_groceries_get_their_own_trend_and_add_up_to_the_total(self, full_app, full_db_conn):
+        d = _setup(full_db_conn)
+        cover = svc.create_dish(full_db_conn, d["outlet"], "Parcel cover", "2.5", kind=svc.KIND_GROCERY)
+        user = make_user(full_db_conn, "ADMIN", None)[0]
+        svc.create_invoice(full_db_conn, user, d["outlet"], d["shipment"], "2026-12-05", "5", {d["dish"]: "10", cover: "100"})
+        html = _admin(full_app, full_db_conn).get("/shipments?from=2026-12-05&to=2026-12-05").get_data(as_text=True)
+        food = html[html.index("Daily food cost trend"):html.index("Daily utility and groceries trend")]
+        grocery = html[html.index("Daily utility and groceries trend"):html.index("Day by day")]
+        assert "Food: \u20b9774.90" in food                        # 738.00 + 5% GST
+        assert "Utility and groceries: \u20b9262.50" in grocery    # 250.00 + 5% GST
+        assert "1,037.40" in html                                   # the two together: the invoice total
+
+    def test_a_period_without_groceries_says_so(self, full_app, full_db_conn):
+        d = _setup(full_db_conn)
+        user = make_user(full_db_conn, "ADMIN", None)[0]
+        svc.create_invoice(full_db_conn, user, d["outlet"], d["shipment"], "2026-12-05", "0", {d["dish"]: "2"})
+        html = _admin(full_app, full_db_conn).get("/shipments?from=2026-12-05&to=2026-12-05").get_data(as_text=True)
+        assert "No utility and groceries items were shipped in this period." in html
 
 
 class TestRepriceSelected:

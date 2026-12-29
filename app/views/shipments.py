@@ -59,9 +59,23 @@ def _split_days(data: dict, names: list[str]) -> None:
         day["parts"] = parts
 
 
-def _trend(data: dict) -> dict:
-    """One bar per date: the day's total spend (all its shipments together, GST included). Dates with no
-    shipment show as empty; the dashed line is the average of the dates that had shipments."""
+FOOD, GROCERY = "Food", "Utility and groceries"
+TRENDS = ((FOOD, "Daily food cost trend"), (GROCERY, "Daily utility and groceries trend"))
+
+
+def _part_spend(inv: dict) -> dict[str, float]:
+    """One invoice's spend split into food and utility/groceries, GST included. Groceries are
+    what is left of the total after food, so the two always add back to the invoice total."""
+    subtotals = {s["title"]: s["subtotal"] for s in svc.invoice_sections(inv["lines"])}
+    if GROCERY not in subtotals:
+        return {FOOD: inv["total"], GROCERY: 0.0}
+    food = round(subtotals.get(FOOD, 0.0) * (100 + inv["gstRate"]) / 100, 2)
+    return {FOOD: food, GROCERY: round(inv["total"] - food, 2)}
+
+
+def _trend(data: dict, part: str) -> dict:
+    """One bar per date: what that day's shipments cost for one part (food, or utility and groceries),
+    GST included. Dates with none show as empty; the dashed line is the average of the dates that had some."""
     by_date = {day["date"]: day for day in data["days"]}
     start = date.fromisoformat(data["from"])
     end = date.fromisoformat(data["to"])
@@ -69,22 +83,30 @@ def _trend(data: dict) -> dict:
         keys = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
     else:
         keys = sorted(by_date)
-    top = max((by_date[k]["total"] for k in keys if k in by_date), default=0) or 1
+    spend, counts = {}, {}
+    for key, day in by_date.items():
+        amounts = [_part_spend(inv)[part] for inv in day["invoices"]]
+        spend[key] = round(sum(amounts), 2)
+        counts[key] = sum(1 for amount in amounts if amount)
+    top = max((spend.get(k, 0) for k in keys), default=0) or 1
     days = []
     for k in keys:
-        day = by_date.get(k)
         y, m, d = (int(x) for x in k.split("-"))
-        total = day["total"] if day else 0.0
+        total, count = spend.get(k, 0.0), counts.get(k, 0)
         height = round(total / top * CHART_HEIGHT, 1)
-        count = len(day["invoices"]) if day else 0
-        tip = (f"<strong>Total spend: \u20b9{total:,.2f}</strong><br>{day['kg']:,.2f}".rstrip("0").rstrip(".") + f" kg \u00b7 {count} shipment"
-               f"{'' if count == 1 else 's'}") if day else "No shipment"
+        if count:
+            tip = f"<strong>{part}: \u20b9{total:,.2f}</strong><br>"
+            if part == FOOD:
+                tip += f"{by_date[k]['kg']:,.2f}".rstrip("0").rstrip(".") + " kg \u00b7 "
+            tip += f"{count} shipment{'' if count == 1 else 's'}"
+        else:
+            tip = "No shipment" if k not in by_date else f"No {part.lower()}"
         days.append({"date": k, "label": date(y, m, d).strftime("%a, %-d %b"), "short": f"{d}",
                      "weekday": date(y, m, d).strftime("%a")[0], "top": round(CHART_HEIGHT - height, 1),
-                     "height": height, "total": total, "empty": day is None, "tip": tip})
+                     "height": height, "total": total, "empty": not count, "tip": tip})
     spending = [v["total"] for v in days if not v["empty"]]
     average = sum(spending) / len(spending) if spending else 0.0
-    return {"days": days, "height": CHART_HEIGHT, "average": round(average, 2),
+    return {"days": days, "height": CHART_HEIGHT, "average": round(average, 2), "sum": round(sum(spending), 2),
             "averageTop": round(CHART_HEIGHT - average / top * CHART_HEIGHT, 1), "max": round(top, 2)}
 
 
@@ -106,14 +128,14 @@ def _render(outlet: dict | None, linked: bool = True):
         _split_days(data, names)
         ship_totals = {n: {"kg": round(sum(d["parts"][n]["kg"] for d in data["days"]), 3),
                            "total": round(sum(d["parts"][n]["total"] for d in data["days"]), 2)} for n in names}
-    trend = _trend(data) if data and data["days"] else None
+    trends = [{"title": title, "part": part, **_trend(data, part)} for part, title in TRENDS] if data and data["days"] else []
     here = url_for("shipments.outlet", slug=outlet["slug"]) if outlet else url_for("shipments.index")
     return render_template(
         "shipments/index.html", data=data, outlet=outlet, linked=linked, is_franchisee=is_franchisee,
         outlets=[] if is_franchisee else svc.list_outlets(conn),
         price_list=svc.list_dishes(conn, outlet["id"]) if outlet else [], quick_ranges=_quick_ranges(),
         date_from=date_from, date_to=date_to, gst_labels=svc.GST_LABELS, here=here,
-        shipment_names=names, trend=trend, ship_totals=ship_totals,
+        shipment_names=names, trends=trends, ship_totals=ship_totals,
     )
 
 
