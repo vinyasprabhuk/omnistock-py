@@ -9,13 +9,15 @@ from __future__ import annotations
 import csv
 import io
 
+from app.services.franchise import invoice_sections
+
 KIND_NAMES = {"DISH": "Dish", "GROCERY": "Grocery and utility"}
 FORMATS = {"csv": ("text/csv; charset=utf-8", "csv"),
            "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
            "pdf": ("application/pdf", "pdf")}
 
 _ITEM_HEAD = ["Invoice", "Date", "Outlet", "Location", "Shipment", "Item", "Type", "Qty", "Unit", "Rate", "Amount"]
-_INVOICE_HEAD = ["Invoice", "Date", "Outlet", "Location", "Shipment", "Items", "Subtotal", "GST %", "GST amount",
+_INVOICE_HEAD = ["Invoice", "Date", "Outlet", "Location", "Shipment", "Items", "Food", "Utility and groceries", "Subtotal", "GST %", "GST amount",
                  "Total", "Payment", "Paid on"]
 
 
@@ -32,9 +34,13 @@ def _item_row(inv: dict, line: dict) -> list:
             line["dishName"], _type(line), line["qtyKg"], _unit(line), line["ratePerKg"], line["amount"]]
 
 
+def _part(inv: dict, title: str) -> float:
+    return next((s["subtotal"] for s in invoice_sections(inv["lines"]) if s["title"] == title), 0)
+
+
 def _invoice_row(inv: dict) -> list:
     return [inv["invoiceNumber"], inv["invoiceDate"], inv["franchiseName"], inv["location"], inv["shipmentName"],
-            len(inv["lines"]), inv["subtotal"], inv["gstRate"], inv["gstAmount"], inv["total"],
+            len(inv["lines"]), _part(inv, "Food"), _part(inv, "Utility and groceries"), inv["subtotal"], inv["gstRate"], inv["gstAmount"], inv["total"],
             "Paid" if inv["paymentStatus"] == "PAID" else "Unpaid", inv.get("paidOn") or ""]
 
 
@@ -43,9 +49,11 @@ def to_csv(invoices: list[dict]) -> bytes:
     w = csv.writer(out)
     w.writerow(_ITEM_HEAD)
     for inv in invoices:
-        for line in inv["lines"]:
-            w.writerow(_item_row(inv, line))
         base = [inv["invoiceNumber"], inv["invoiceDate"], inv["franchiseName"], inv["location"], inv["shipmentName"]]
+        for section in invoice_sections(inv["lines"]):
+            for line in section["lines"]:
+                w.writerow(_item_row(inv, line))
+            w.writerow(base + [f"{section['title']} subtotal", "", "", "", "", section["subtotal"]])
         w.writerow(base + ["Subtotal", "", "", "", "", inv["subtotal"]])
         w.writerow(base + [f"GST {inv['gstRate']:g}%", "", "", "", "", inv["gstAmount"]])
         w.writerow(base + ["Total", "", "", "", "", inv["total"]])
@@ -65,9 +73,10 @@ def to_xlsx(invoices: list[dict]) -> bytes:
     items.append(_ITEM_HEAD)
     for inv in invoices:
         summary.append(_invoice_row(inv))
-        for line in inv["lines"]:
-            items.append(_item_row(inv, line))
-    for ws, widths, money_cols in ((summary, [12, 12, 24, 22, 18, 7, 12, 7, 12, 12, 9, 12], (7, 9, 10)),
+        for section in invoice_sections(inv["lines"]):
+            for line in section["lines"]:
+                items.append(_item_row(inv, line))
+    for ws, widths, money_cols in ((summary, [12, 12, 24, 22, 18, 7, 12, 22, 12, 7, 12, 12, 9, 12], (7, 8, 9, 11, 12)),
                                    (items, [12, 12, 24, 22, 18, 30, 20, 9, 6, 11, 12], (10, 11))):
         for cell in ws[1]:
             cell.font = Font(bold=True)
@@ -143,8 +152,14 @@ class _Page:
 
 
 def _invoice_pages(inv: dict) -> list[_Page]:
-    lines = inv["lines"]
-    chunks = [lines[i:i + _ROWS_PER_PAGE] for i in range(0, len(lines), _ROWS_PER_PAGE)] or [[]]
+    rows, number = [], 0
+    for section in invoice_sections(inv["lines"]):
+        rows.append(("heading", section))
+        for line in section["lines"]:
+            number += 1
+            rows.append(("line", (number, line)))
+        rows.append(("subtotal", section))
+    chunks = [rows[i:i + _ROWS_PER_PAGE] for i in range(0, len(rows), _ROWS_PER_PAGE)] or [[]]
     pages = []
     for n, chunk in enumerate(chunks):
         p = _Page()
@@ -174,13 +189,20 @@ def _invoice_pages(inv: dict) -> list[_Page]:
             p.text(x, y, label, 9, bold=True, right=right)
         y -= 6
         p.line(y)
-        for i, line in enumerate(chunk, n * _ROWS_PER_PAGE + 1):
+        for kind, item in chunk:
             y -= 16
-            p.text(_LEFT, y, i)
-            p.text(_LEFT + 24, y, line["dishName"][:48])
-            p.text(360, y, _qty(line), right=True)
-            p.text(450, y, _money(line["ratePerKg"]), right=True)
-            p.text(_RIGHT, y, _money(line["amount"]), right=True)
+            if kind == "heading":
+                p.text(_LEFT, y, item["title"], 11, bold=True)
+            elif kind == "subtotal":
+                p.text(450, y, f"{item['title']} subtotal", 10, bold=True, right=True)
+                p.text(_RIGHT, y, _money(item["subtotal"]), 10, bold=True, right=True)
+            else:
+                i, line = item
+                p.text(_LEFT, y, i)
+                p.text(_LEFT + 24, y, line["dishName"][:48])
+                p.text(360, y, _qty(line), right=True)
+                p.text(450, y, _money(line["ratePerKg"]), right=True)
+                p.text(_RIGHT, y, _money(line["amount"]), right=True)
         y -= 8
         p.line(y)
         if n == len(chunks) - 1:

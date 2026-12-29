@@ -101,13 +101,22 @@
     <table>
       <thead><tr><th>#</th><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>
       <tbody>
-        {% for l in invoice.lines %}
+        {% set number = namespace(n=0) %}
+        {% for s in invoice.sections %}
+        <tr class="invoice-section"><td colspan="5"><strong>{{ s.title }}</strong></td></tr>
+        {% for l in s.lines %}
+        {% set number.n = number.n + 1 %}
         <tr>
-          <td>{{ loop.index }}</td>
+          <td>{{ number.n }}</td>
           <td>{{ l.dishName }}</td>
           <td class="num">{{ l | line_qty }}</td>
           <td class="num">{{ l.ratePerKg | money_grouped }}</td>
           <td class="num">{{ l.amount | money_grouped }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="invoice-section-total">
+          <td colspan="4" class="num"><strong>{{ s.title }} subtotal</strong></td>
+          <td class="num"><strong>{{ s.subtotal | money_grouped }}</strong></td>
         </tr>
         {% endfor %}
       </tbody>
