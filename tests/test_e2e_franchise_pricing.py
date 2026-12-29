@@ -591,3 +591,40 @@ class TestInvoiceFoodAndGrocerySections:
         html = client.get(f"/franchise/invoices/{invoice}").get_data(as_text=True)
         assert html.index("Food subtotal") < html.index("Utility and groceries subtotal")
         assert html.count('class="totals-table"') == 1
+
+
+class TestInvoiceLunchSection:
+    LUNCH = ["Bisi Bele Bath", "Veg Biriyani", "Curd Rice", "Variety Rice of the Day", "Poriyal", "Kurma"]
+
+    def test_the_six_lunch_dishes_get_their_own_part(self):
+        from app.services.franchise import invoice_sections
+        lines = [{"dishName": n, "kind": "DISH", "amount": 10.0} for n in ["Pongal", "Avial", *self.LUNCH, "curd  RICE"]]
+        lines.append({"dishName": "Parcel cover", "kind": "GROCERY", "amount": 5.0})
+        assert [(p["title"], p["subtotal"], len(p["lines"])) for p in invoice_sections(lines)] == [
+            ("Food", 20.0, 2), ("Lunch", 70.0, 7), ("Utility and groceries", 5.0, 1)]
+
+    def test_lunch_has_its_own_part_on_every_franchise_screen(self, full_app, full_db_conn):
+        d = _setup(full_db_conn)
+        rice = svc.create_dish(full_db_conn, d["outlet"], "Curd Rice", "100")
+        cover = svc.create_dish(full_db_conn, d["outlet"], "Parcel cover", "2.5", kind=svc.KIND_GROCERY)
+        user = make_user(full_db_conn, "ADMIN", None)[0]
+        inv = svc.create_invoice(full_db_conn, user, d["outlet"], d["shipment"], "2026-12-05", "0",
+                                 {d["dish"]: "10", rice: "2", cover: "100"})
+        saved = svc.get_invoice(full_db_conn, inv)
+        parts = {s["title"]: s["subtotal"] for s in saved["sections"]}
+        assert set(parts) == {"Food", "Lunch", "Utility and groceries"}
+        assert "*Lunch*\n2. Curd Rice - 2 kg\n\nTotal: 12 kg" in svc.invoice_indent_message(saved)
+        client = _admin(full_app, full_db_conn)
+        page = client.get(f"/franchise/invoices/{inv}").get_data(as_text=True)
+        assert page.index("Food subtotal") < page.index("Lunch subtotal") < page.index("Utility and groceries subtotal")
+        entry = client.get(f"/franchise?franchiseId={d['outlet']}").get_data(as_text=True)
+        assert "Lunch items</h3>" in entry and 'data-section="Lunch"' in entry
+        edit = client.get(f"/franchise/invoices/{inv}/edit").get_data(as_text=True)
+        assert edit.index("<strong>Food</strong>") < edit.index("<strong>Lunch</strong>") < edit.index("Curd Rice")
+        assert "Lunch items (1)" in client.get(f"/admin/franchise?outletId={d['outlet']}").get_data(as_text=True)
+        html = client.get("/shipments?from=2026-12-05&to=2026-12-05").get_data(as_text=True)
+        food = html[html.index("Food cost (with GST)"):html.index("Lunch cost (with GST)")]
+        lunch = html[html.index("Lunch cost (with GST)"):html.index("Utility and groceries (with GST)")]
+        assert f"{parts['Food']:,.2f}" in food and f"{parts['Lunch']:,.2f}" in lunch
+        assert "Daily lunch cost trend" in html
+        assert 'data-day="2026-12-05"' in html and 'id="day-2026-12-05"' in html

@@ -46,15 +46,16 @@
     var kgText = function (n) { return String(parseFloat(n.toFixed(3))); };
     share.addEventListener('click', function () {
       var note = form.querySelector('.js-whatsapp-note');
-      var dishes = [], grocery = [];
+      var dishes = [], lunch = [], grocery = [];
       form.querySelectorAll('.js-line').forEach(function (row) {
         var box = row.querySelector('.js-kg');
         if (!box) return;
         var qty = parseFloat(box.value);
         if (!isFinite(qty) || qty <= 0) return;
-        (row.dataset.unit === 'kg' ? dishes : grocery).push([row.cells[0].textContent.trim(), qty]);
+        var list = row.dataset.unit !== 'kg' ? grocery : (row.dataset.section === 'Lunch' ? lunch : dishes);
+        list.push([row.cells[0].textContent.trim(), qty]);
       });
-      if (!dishes.length && !grocery.length) { note.textContent = 'Enter a quantity for at least one item first.'; return; }
+      if (!dishes.length && !lunch.length && !grocery.length) { note.textContent = 'Enter a quantity for at least one item first.'; return; }
       note.textContent = '';
       var shipment = form.querySelector('input[name="shipmentId"]:checked');
       var d = (form.querySelector('input[name="invoiceDate"]').value || '').split('-');
@@ -63,8 +64,14 @@
       var total = 0;
       var text = ['*Indent - ' + (shipment ? shipment.nextElementSibling.textContent.trim() : 'Shipment') + '*',
                   'Outlet: ' + outlet, 'Date: ' + date, ''];
-      dishes.forEach(function (l, i) { total += l[1]; text.push((i + 1) + '. ' + l[0] + ' - ' + kgText(l[1]) + ' kg'); });
-      if (dishes.length) text.push('', 'Total: ' + kgText(total) + ' kg');
+      var add = function (l, n) { total += l[1]; text.push(n + '. ' + l[0] + ' - ' + kgText(l[1]) + ' kg'); };
+      dishes.forEach(function (l, i) { add(l, i + 1); });
+      if (lunch.length) {
+        if (dishes.length) text.push('');
+        text.push('*Lunch*');
+        lunch.forEach(function (l, i) { add(l, dishes.length + i + 1); });
+      }
+      if (dishes.length || lunch.length) text.push('', 'Total: ' + kgText(total) + ' kg');
       if (grocery.length) {
         text.push('', '*Grocery and utility items*');
         grocery.forEach(function (l, i) { text.push((i + 1) + '. ' + l[0] + ' - ' + kgText(l[1])); });

@@ -38,7 +38,24 @@
           '<strong>' + bar.dataset.label + '</strong><br>' + bar.dataset.valueFmt);
       });
       chart.addEventListener('mouseleave', function () { hideTooltip(tip); });
+
+      // A bar with a date scrolls to that day's invoices on this page and highlights them.
+      chart.addEventListener('click', function (e) { showDay(e.target.closest('.js-chart-bar[data-day]')); });
+      chart.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        var bar = e.target.closest('.js-chart-bar[data-day]');
+        if (bar) { e.preventDefault(); showDay(bar); }
+      });
     });
+
+    function showDay(bar) {
+      var card = bar && document.getElementById('day-' + bar.dataset.day);
+      if (!card) return;
+      hideTooltip(tip);
+      document.querySelectorAll('.is-highlighted').forEach(function (el) { el.classList.remove('is-highlighted'); });
+      card.classList.add('is-highlighted');
+      card.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
 
     // Department Spend pie chart -- each slice carries its own data
     // attributes, so no embedded JSON/index math is needed the way the

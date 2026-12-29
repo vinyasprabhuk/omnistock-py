@@ -17,7 +17,7 @@ FORMATS = {"csv": ("text/csv; charset=utf-8", "csv"),
            "pdf": ("application/pdf", "pdf")}
 
 _ITEM_HEAD = ["Invoice", "Date", "Outlet", "Location", "Shipment", "Item", "Type", "Qty", "Unit", "Rate", "Amount"]
-_INVOICE_HEAD = ["Invoice", "Date", "Outlet", "Location", "Shipment", "Items", "Food", "Utility and groceries", "Subtotal", "GST %", "GST amount",
+_INVOICE_HEAD = ["Invoice", "Date", "Outlet", "Location", "Shipment", "Items", "Food", "Lunch", "Utility and groceries", "Subtotal", "GST %", "GST amount",
                  "Total", "Payment", "Paid on"]
 
 
@@ -40,7 +40,7 @@ def _part(inv: dict, title: str) -> float:
 
 def _invoice_row(inv: dict) -> list:
     return [inv["invoiceNumber"], inv["invoiceDate"], inv["franchiseName"], inv["location"], inv["shipmentName"],
-            len(inv["lines"]), _part(inv, "Food"), _part(inv, "Utility and groceries"), inv["subtotal"], inv["gstRate"], inv["gstAmount"], inv["total"],
+            len(inv["lines"]), _part(inv, "Food"), _part(inv, "Lunch"), _part(inv, "Utility and groceries"), inv["subtotal"], inv["gstRate"], inv["gstAmount"], inv["total"],
             "Paid" if inv["paymentStatus"] == "PAID" else "Unpaid", inv.get("paidOn") or ""]
 
 
@@ -76,7 +76,7 @@ def to_xlsx(invoices: list[dict]) -> bytes:
         for section in invoice_sections(inv["lines"]):
             for line in section["lines"]:
                 items.append(_item_row(inv, line))
-    for ws, widths, money_cols in ((summary, [12, 12, 24, 22, 18, 7, 12, 22, 12, 7, 12, 12, 9, 12], (7, 8, 9, 11, 12)),
+    for ws, widths, money_cols in ((summary, [12, 12, 24, 22, 18, 7, 12, 12, 22, 12, 7, 12, 12, 9, 12], (7, 8, 9, 10, 12, 13)),
                                    (items, [12, 12, 24, 22, 18, 30, 20, 9, 6, 11, 12], (10, 11))):
         for cell in ws[1]:
             cell.font = Font(bold=True)

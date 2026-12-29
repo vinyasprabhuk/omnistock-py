@@ -352,7 +352,12 @@ def indent_message(outlet_name: str, location: str, shipment_name: str, date_key
     out.append("")
     dishes = [l for l in lines if (l[2] if len(l) > 2 else KIND_DISH) == KIND_DISH]
     grocery = [l for l in lines if len(l) > 2 and l[2] == KIND_GROCERY]
-    out += [f"{n}. {l[0]} - {_kg_text(l[1])} kg" for n, l in enumerate(dishes, 1)]
+    food = [l for l in dishes if not _is_lunch(l[0])]
+    lunch = [l for l in dishes if _is_lunch(l[0])]
+    out += [f"{n}. {l[0]} - {_kg_text(l[1])} kg" for n, l in enumerate(food, 1)]
+    if lunch:
+        out += ([""] if food else []) + ["*Lunch*"]
+        out += [f"{n}. {l[0]} - {_kg_text(l[1])} kg" for n, l in enumerate(lunch, len(food) + 1)]
     if dishes:
         out += ["", f"Total: {_kg_text(sum(l[1] for l in dishes))} kg"]
     if grocery:
@@ -562,7 +567,10 @@ def list_dishes(conn: sqlite3.Connection, franchise_id: str, kind: str | None = 
         "SELECT * FROM FranchiseDish WHERE active = 1 AND franchiseId = ? ORDER BY sortOrder, name COLLATE NOCASE",
         (franchise_id or "",))]
     costs = recipe_costs(conn) if any(r["recipeId"] for r in rows) else {}
-    return [_price_dish(r, costs) for r in rows if kind is None or r["kind"] == kind]
+    dishes = [_price_dish(r, costs) for r in rows if kind is None or r["kind"] == kind]
+    for dish in dishes:
+        dish["section"] = section_of(dish)
+    return dishes
 
 
 def _dish_fields(conn, franchise_id, name, cost, exclude_id=None, kind=KIND_DISH, recipe_id=None, margin=None,
@@ -871,6 +879,7 @@ def _with_lines(conn, requests: list[dict]) -> list[dict]:
         r["lines"] = [dict(l) for l in conn.execute(
             "SELECT * FROM FranchiseRequestLine WHERE requestId = ? ORDER BY sortOrder", (r["id"],))]
         r["kg"] = round(sum(l["qtyKg"] for l in r["lines"] if l.get("kind", KIND_DISH) == KIND_DISH), 3)
+        r["sections"] = invoice_sections(r["lines"])
     return requests
 
 
@@ -963,15 +972,36 @@ def _apply_dish_kinds(conn, lines: list[dict]) -> list[dict]:
     for line in lines:
         if line["dishId"] in grocery:
             line["kind"] = KIND_GROCERY
+        line["section"] = section_of(line)
     return lines
 
 
+# Dishes billed under their own "Lunch" heading, matched by name whatever the capitals or spacing.
+LUNCH_DISHES = {"bisi bele bath", "veg biriyani", "curd rice", "variety rice of the day", "poriyal", "kurma"}
+FOOD_SECTIONS = ("Food", "Lunch")
+GROCERY_SECTION = "Utility and groceries"
+
+
+SECTION_TITLES = (*FOOD_SECTIONS, GROCERY_SECTION)
+
+
+def _is_lunch(name) -> bool:
+    return " ".join((name or "").split()).lower() in LUNCH_DISHES
+
+
+def section_of(line: dict) -> str:
+    """Which part an invoice line or an outlet's dish belongs to: Food, Lunch, or utility and groceries."""
+    if (line.get("kind") or KIND_DISH) == KIND_GROCERY:
+        return GROCERY_SECTION
+    return "Lunch" if _is_lunch(line.get("dishName") or line.get("name")) else "Food"
+
+
 def invoice_sections(lines: list[dict]) -> list[dict]:
-    """An invoice's lines in the two parts it is printed with: food first, then utility and
+    """An invoice's lines in the parts it is printed with: food, then lunch, then utility and
     groceries, each with its own subtotal. A part with no lines is left out."""
     sections = []
-    for title, grocery in (("Food", False), ("Utility and groceries", True)):
-        part = [l for l in lines if ((l.get("kind") or KIND_DISH) == KIND_GROCERY) == grocery]
+    for title in SECTION_TITLES:
+        part = [l for l in lines if section_of(l) == title]
         if part:
             sections.append({"title": title, "lines": part, "subtotal": _money(sum(l["amount"] for l in part))})
     return sections

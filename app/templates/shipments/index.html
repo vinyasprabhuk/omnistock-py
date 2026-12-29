@@ -46,7 +46,7 @@
 </div>
 {% endif %}
 
-<div class="card-grid card-grid-4 stat-fit" style="margin-bottom:18px;">
+<div class="card-grid card-grid-4 stat-fit stat-nine" style="margin-bottom:18px;">
   <div class="card stat">
     <div class="stat-label">Total spend (with GST)</div>
     <div class="stat-value">{{ data.total | money_grouped }}</div>
@@ -89,14 +89,14 @@
   {% if not trend.sum %}
   <p class="text-muted" style="margin:0;">No {{ trend.part | lower }} items were shipped in this period.</p>
   {% else %}
-  <p class="text-muted" style="font-size:0.85rem;margin-top:0;">{{ trend.part }} for the period: <strong>{{ trend.sum | money_grouped }}</strong>, GST included. Each bar is one date. The dashed line is the average for the dates that had {{ trend.part | lower }} ({{ trend.average | money_grouped }}). Hover a bar for the numbers.</p>
+  <p class="text-muted" style="font-size:0.85rem;margin-top:0;">{{ trend.part }} for the period: <strong>{{ trend.sum | money_grouped }}</strong>, GST included. Each bar is one date. The dashed line is the average for the dates that had {{ trend.part | lower }} ({{ trend.average | money_grouped }}). Hover a bar for the numbers, or click it to go to that day's invoices.</p>
   <div class="js-bar-chart" style="display:flex;align-items:flex-start;gap:4px;overflow-x:auto;padding-top:4px;position:relative;">
     {% for d in trend.days %}
     <div style="flex:0 0 auto;width:{{ 26 if trend.days | length <= 31 else 18 }}px;">
       <div style="position:relative;height:{{ trend.height }}px;border-bottom:1px solid var(--border);">
         {% if d.height > 0 %}<div style="position:absolute;left:2px;right:2px;top:{{ d.top }}px;height:{{ d.height }}px;background:var(--primary);border-radius:2px 2px 0 0;"></div>{% endif %}
         {% if loop.first or true %}<div style="position:absolute;left:0;right:0;top:{{ trend.averageTop }}px;border-top:1px dashed var(--danger);opacity:0.7;pointer-events:none;"></div>{% endif %}
-        <div class="js-chart-bar" style="position:absolute;inset:0;cursor:default;" data-label="{{ d.label }}" data-value-fmt="{{ d.tip }}"></div>
+        <div class="js-chart-bar" style="position:absolute;inset:0;cursor:{{ 'default' if d.empty else 'pointer' }};" data-label="{{ d.label }}" data-value-fmt="{{ d.tip }}"{% if not d.empty %} data-day="{{ d.date }}" role="button" tabindex="0" aria-label="Show invoices for {{ d.label }}"{% endif %}></div>
       </div>
       <div class="text-muted" style="font-size:0.68rem;text-align:center;line-height:1.1;padding-top:3px;">{{ d.short }}<br>{{ d.weekday }}</div>
     </div>
@@ -109,7 +109,7 @@
 
 <div class="card">
   <h2>Day by day</h2>
-  <p class="text-muted" style="font-size:0.85rem;">{{ shipment_names | join(' + ') }} = total shipment for the date. Food + utility and groceries = the same total, GST included.</p>
+  <p class="text-muted" style="font-size:0.85rem;">{{ shipment_names | join(' + ') }} = total shipment for the date. Food + lunch + utility and groceries = the same total, GST included.</p>
   <div class="table-wrap">
     <table>
       <thead>
@@ -117,21 +117,20 @@
           <th rowspan="2">Date</th>
           {% for n in shipment_names %}<th class="num" colspan="2" style="text-align:center;">{{ n }}</th>{% endfor %}
           <th class="num" colspan="2" style="text-align:center;">Total shipment</th>
-          <th class="num" colspan="2" style="text-align:center;">Split of total</th>
+          <th class="num" colspan="3" style="text-align:center;">Split of total</th>
           <th class="num" rowspan="2">GST</th>
         </tr>
         <tr>
           {% for n in shipment_names %}<th class="num">Kg</th><th class="num">Spend</th>{% endfor %}
           <th class="num">Kg</th><th class="num">Spend</th>
-          <th class="num">Food</th><th class="num">Utility and groceries</th>
+          <th class="num">Food</th><th class="num">Lunch</th><th class="num">Utility and groceries</th>
         </tr>
       </thead>
       <tbody>
         {% for day in data.days %}
         <tr>
           <td><a href="#day-{{ day.date }}">{{ day.weekday }}, {{ day.date }}</a>
-            <small class="show-phone text-muted nowrap">Food {{ day.split['Food'] | money_grouped }}</small>
-            <small class="show-phone text-muted nowrap">Utility {{ day.split['Utility and groceries'] | money_grouped }}</small></td>
+            {% for part, amount in day.split.items() %}<small class="show-phone text-muted nowrap">{{ 'Utility' if part == 'Utility and groceries' else part }} {{ amount | money_grouped }}</small>{% endfor %}</td>
           {% for n in shipment_names %}
           {% set p = day.parts[n] %}
           <td class="num">{{ p.kg | fmt if p.count else '&ndash;' | safe }}</td>
@@ -145,7 +144,7 @@
         {% endfor %}
         <tr>
           <td><strong>Total</strong>
-            {% for part in part_totals %}<small class="show-phone text-muted nowrap">{{ 'Food' if loop.first else 'Utility' }} {{ part.total | money_grouped }}</small>{% endfor %}</td>
+            {% for part in part_totals %}<small class="show-phone text-muted nowrap">{{ ('Food', 'Lunch', 'Utility')[loop.index0] }} {{ part.total | money_grouped }}</small>{% endfor %}</td>
           {% for n in shipment_names %}
           <td class="num"><strong>{{ ship_totals[n].kg | fmt }}</strong></td>
           <td class="num"><strong>{{ ship_totals[n].total | money_grouped }}</strong></td>
@@ -214,7 +213,11 @@
       <table>
         <thead><tr><th>Item</th><th class="num">Price</th></tr></thead>
         <tbody>
-          {% for d in price_list if d.rate is not none %}<tr><td>{{ d.name }}</td><td class="num">{{ d.rate | money_grouped }}</td></tr>{% endfor %}
+          {% for part in ('Food', 'Lunch', 'Utility and groceries') %}
+          {% set rows = price_list | selectattr('section', 'equalto', part) | rejectattr('rate', 'none') | list %}
+          {% if rows %}<tr class="invoice-section"><td colspan="2"><strong>{{ part }}</strong></td></tr>{% endif %}
+          {% for d in rows %}<tr><td>{{ d.name }}</td><td class="num">{{ d.rate | money_grouped }}</td></tr>{% endfor %}
+          {% endfor %}
         </tbody>
       </table>
     </div>
