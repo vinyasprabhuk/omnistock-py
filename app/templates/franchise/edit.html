@@ -18,21 +18,21 @@
   </div>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Item</th><th class="num">Rate</th><th class="num">Qty</th><th class="num">Amount</th><th>Remove</th></tr></thead>
+      <thead><tr><th>Item</th><th class="num hide-phone">Rate</th><th class="num">Qty</th><th class="num">Amount</th><th><span class="hide-phone">Remove</span><span class="show-phone" title="Remove">&#10005;</span></th></tr></thead>
       <tbody>
         {% for l in invoice.lines %}
         <tr class="js-line" data-rate="{{ l.ratePerKg }}">
-          <td>{{ l.dishName }}</td>
-          <td class="num">{{ l.ratePerKg | money_grouped }}</td>
+          <td>{{ l.dishName }}<small class="show-phone text-muted">{{ l.ratePerKg | money_grouped }}</small></td>
+          <td class="num hide-phone">{{ l.ratePerKg | money_grouped }}</td>
           <td class="num" style="white-space:nowrap;"><input type="number" name="qty_{{ l.id }}" class="js-kg" min="0" step="any" inputmode="decimal" required value="{{ l.qtyKg | int if l.qtyKg == l.qtyKg | int else l.qtyKg }}" aria-label="{{ 'Kg' if l.kind != 'GROCERY' else 'Quantity' }} of {{ l.dishName }}" style="width:100px;text-align:right;">{% if l.kind != 'GROCERY' %} kg{% endif %}</td>
           <td class="num js-amount">&ndash;</td>
-          <td><label style="margin:0;display:inline-flex;gap:6px;align-items:center;"><input type="checkbox" name="remove_{{ l.id }}" class="js-remove" style="width:auto;"> Remove</label></td>
+          <td><label style="margin:0;display:inline-flex;gap:6px;align-items:center;"><input type="checkbox" name="remove_{{ l.id }}" class="js-remove" style="width:auto;" aria-label="Remove {{ l.dishName }}"> <span class="hide-phone">Remove</span></label></td>
         </tr>
         {% endfor %}
         {% for d in addable if d.rate is not none %}
         <tr class="js-line" data-rate="{{ d.rate }}" data-unit="{{ 'kg' if d.kind == 'DISH' else '' }}">
-          <td>{{ d.name }} <span class="badge badge-muted">add{{ '' if d.kind == 'DISH' else ' · grocery' }}</span></td>
-          <td class="num">{{ d.rate | money_grouped }}</td>
+          <td>{{ d.name }} <span class="badge badge-muted">add{{ '' if d.kind == 'DISH' else ' · grocery' }}</span><small class="show-phone text-muted">{{ d.rate | money_grouped }}</small></td>
+          <td class="num hide-phone">{{ d.rate | money_grouped }}</td>
           <td class="num"><input type="number" name="add_{{ d.id }}" class="js-kg" min="0" step="any" inputmode="decimal" aria-label="{{ 'Kg' if d.kind == 'DISH' else 'Quantity' }} of {{ d.name }}" style="width:100px;text-align:right;"></td>
           <td class="num js-amount">&ndash;</td>
           <td></td>

@@ -17,7 +17,7 @@ bp = Blueprint("pwa", __name__)
 @bp.route("/manifest.json")
 def manifest():
     branding = get_branding(g.conn)
-    theme_color = branding.get("headerColor") or "#0b1f44"
+    theme_color = branding.get("headerColor") or "#ffffff"
     return jsonify({
         "name": branding["appName"],
         "short_name": branding["appName"][:12],
@@ -26,7 +26,7 @@ def manifest():
         "scope": "/",
         "display": "standalone",
         "orientation": "portrait-primary",
-        "background_color": "#f5f7fb",
+        "background_color": "#f7f8fa",
         "theme_color": theme_color,
         "icons": [
             {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
