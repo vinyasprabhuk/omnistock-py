@@ -134,36 +134,6 @@ def _trend(data: dict, part: str) -> dict:
             "averageTop": round(CHART_HEIGHT - average / top * CHART_HEIGHT, 1), "max": round(top, 2)}
 
 
-def _item_summary(data: dict, picked: list[str]) -> dict:
-    """What was spent on the picked items in the period, and which invoices have at least one of them."""
-    wanted = {svc.item_key(name): name for name in picked}
-    items = {key: {"name": name, "section": None, "qty": 0.0, "before": 0.0, "spend": 0.0, "invoices": set()}
-             for key, name in wanted.items()}
-    invoices = []
-    for day in data["days"]:
-        for inv in day["invoices"]:
-            gst = (100 + inv["gstRate"]) / 100
-            names, spend = [], 0.0
-            for line in inv["lines"]:
-                item = items.get(svc.item_key(line["dishName"]))
-                if item is None:
-                    continue
-                item["section"] = line["section"]
-                item["qty"] += line["qtyKg"]
-                item["before"] += line["amount"]
-                item["spend"] += line["amount"] * gst
-                item["invoices"].add(inv["id"])
-                spend += line["amount"] * gst
-                names.append((line["dishName"], line["qtyKg"], line["section"]))
-            if names:
-                invoices.append({"invoice": inv, "items": names, "spend": round(spend, 2)})
-    rows = [{**item, "qty": round(item["qty"], 3), "before": round(item["before"], 2),
-             "spend": round(item["spend"], 2), "invoices": len(item["invoices"])} for item in items.values()]
-    rows.sort(key=lambda r: (-r["spend"], r["name"].lower()))
-    return {"rows": rows, "invoices": invoices, "allInvoices": data["invoiceCount"],
-            "spend": round(sum(r["spend"] for r in rows), 2), "before": round(sum(r["before"] for r in rows), 2)}
-
-
 def _picked_items() -> list[str]:
     """The item names ticked in the filter, once each."""
     seen = {}
@@ -182,7 +152,9 @@ def _render(outlet: dict | None, linked: bool = True):
     conn = g.conn
     is_franchisee = g.user["role"] == "FRANCHISEE"
     date_from, date_to = _range()
-    data = svc.shipment_days(conn, outlet["id"] if outlet else None, date_from, date_to) if linked else None
+    picked = _picked_items()
+    data = svc.shipment_days(conn, outlet["id"] if outlet else None, date_from, date_to,
+                             {svc.item_key(name) for name in picked}) if linked else None
     for day in (data["days"] if data else []):
         day["weekday"] = _weekday(day["date"])
     names = _shipment_names(conn, data) if data else []
@@ -195,15 +167,14 @@ def _render(outlet: dict | None, linked: bool = True):
     trends = [{"title": title, "part": part, **_trend(data, part)} for part, title in TRENDS] if data and data["days"] else []
     endpoint, where = ("shipments.outlet", {"slug": outlet["slug"]}) if outlet else ("shipments.index", {})
     here = url_for(endpoint, **where)
-    picked = _picked_items()
     quick = [{**q, "url": url_for(endpoint, **where, **{"from": q["from"], "to": q["to"]}, item=picked)} for q in _quick_ranges()]
     return render_template(
         "shipments/index.html", data=data, outlet=outlet, linked=linked, is_franchisee=is_franchisee,
         outlets=[] if is_franchisee else svc.list_outlets(conn),
         price_list=svc.list_dishes(conn, outlet["id"]) if outlet else [], quick_ranges=quick,
         item_groups=svc.item_choices(conn, outlet["id"] if outlet else None) if linked else [],
-        picked={svc.item_key(name) for name in picked}, item_key=svc.item_key,
-        picked_summary=_item_summary(data, picked) if data and picked else None,
+        picked={svc.item_key(name) for name in picked}, picked_names=picked, item_key=svc.item_key,
+        show_all_url=url_for(endpoint, **where, **{"from": date_from, "to": date_to}),
         date_from=date_from, date_to=date_to, gst_labels=svc.GST_LABELS, here=here,
         shipment_names=names, trends=trends, ship_totals=ship_totals,
         part_totals=_part_totals(data) if data else [],

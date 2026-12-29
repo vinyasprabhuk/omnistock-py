@@ -367,7 +367,7 @@ def test_day_by_day_splits_food_from_utility_and_groceries(full_app, full_db_con
     assert "Utility and groceries: \u20b92,100.00" in day  # 2 x 1000 + 5% GST
 
 
-def test_filtering_by_items_shows_their_spend_and_invoice_count(full_app, full_db_conn, setup_data, shipped):  # noqa: F811
+def test_filtering_by_items_changes_the_cards_and_invoices_themselves(full_app, full_db_conn, setup_data, shipped):  # noqa: F811
     outlet = setup_data["tnagar"]
     cylinder = svc.create_dish(full_db_conn, outlet, "Cylinder", "1000", kind=svc.KIND_GROCERY)
     user = make_user(full_db_conn, "ADMIN", None)[0]
@@ -376,24 +376,31 @@ def test_filtering_by_items_shows_their_spend_and_invoice_count(full_app, full_d
     client = _staff(full_app, full_db_conn, "ADMIN")
     slug = svc.get_outlet(full_db_conn, outlet)["slug"]
     today = today_key()
+    url = f"/{slug}?from={today}&to={today}"
 
-    page = _text(client, f"/{slug}?from={today}&to={today}&item=Cylinder&item=kesari")
-    result = page.split("Selected items", 1)[1].split("Total spend (with GST)", 1)[0]
-    assert "Spend on these items (with GST) \u20b92,700.00" in result      # 2,100 cylinders + 600 kesari
-    assert "Invoices with these items 2 out of 2" in result
-    assert "Cylinder 1 2 \u20b92,100.00" in result and "kesari 1 2 kg \u20b9600.00" in result.replace("Kesari", "kesari")
+    everything = _text(client, url)
+    assert "Total spend (with GST) \u20b92,700.00" in everything and "Shipments / Invoices 2 " in everything
+    assert "Showing only" not in everything and "Selected items" not in everything
+    assert re.search(r'<details class="card day-card" id="day-[0-9-]+">', client.get(url).get_data(as_text=True))  # closed
 
-    one = _text(client, f"/{slug}?from={today}&to={today}&item=Cylinder")
-    assert "Invoices with these items 1 out of 2" in one
-    assert "Selected items" not in _text(client, f"/{slug}?from={today}&to={today}")
+    one = _text(client, url + "&item=cylinder")                       # capitals don't matter
+    assert "Total spend (with GST) \u20b92,100.00" in one and "Shipments / Invoices 1 " in one
+    assert "Food cost (with GST) \u20b90.00" in one and "Before GST \u20b92,000.00" in one
+    assert "Kesari" not in one.split("Day by day", 1)[1].split("Price list", 1)[0]
+    assert "Total of ticked items \u20b92,100.00" in one
+    assert re.search(r'id="day-[0-9-]+" open>', client.get(url + "&item=Cylinder").get_data(as_text=True))
+
+    none = _text(client, url + "&item=Nothing")
+    assert "None of the ticked items were sent" in none and "Shipments / Invoices 0 " in none
 
     # picking the outlet in the filter keeps the ticked items on the outlet's own address
     moved = client.get(f"/shipments?franchiseId={outlet}&from={today}&to={today}&item=Cylinder&item=Kesari")
     assert moved.status_code == 302
     assert "item=Cylinder" in moved.headers["Location"] and "item=Kesari" in moved.headers["Location"]
+    assert svc.shipment_days(full_db_conn, outlet, today, today)["total"] == 2700.0   # nothing saved changed
 
 
 def test_a_franchisee_can_only_filter_their_own_items(full_app, full_db_conn, setup_data, shipped):  # noqa: F811
     client = _franchisee(full_app, full_db_conn, setup_data["tnagar"])
     page = _text(client, f"/shipments?item=Kesari&item=Sambar")
-    assert "Selected items" in page and "Invoices with these items 1 out of 1" in page
+    assert "Total spend (with GST) \u20b9600.00" in page and "Shipments / Invoices 1 " in page
