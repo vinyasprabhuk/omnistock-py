@@ -1268,10 +1268,11 @@ def mark_unpaid(conn, invoice_id) -> dict:
 
 
 def update_invoice(conn, invoice_id, gst, removed_line_ids: set[str], added_kgs: dict[str, str],
-                   invoice_date: str | None = None) -> None:
-    """Takes items off (removed_line_ids), adds dishes from the outlet's list at
+                   invoice_date: str | None = None, changed_kgs: dict[str, str] | None = None) -> None:
+    """Changes quantities of lines already on the invoice (changed_kgs: {lineId: kg-text},
+    a blank box keeps the current one), takes items off (removed_line_ids), adds dishes from the outlet's list at
     today's cost (added_kgs: {dishId: kg-text}), sets GST and, if given, the invoice
-    date (blank keeps the current one). Lines already on the invoice keep their kg and
+    date (blank keeps the current one). Lines already on the invoice keep their
     rate. Applies nothing unless the whole edit is valid and leaves at least one item;
     a paid invoice must be marked unpaid first."""
     invoice = get_invoice(conn, invoice_id)
@@ -1284,6 +1285,14 @@ def update_invoice(conn, invoice_id, gst, removed_line_ids: set[str], added_kgs:
     date_key = _date(invoice_date) if (invoice_date or "").strip() else invoice["invoiceDate"]
 
     kept = [line for line in invoice["lines"] if line["id"] not in removed_line_ids]
+    for line in kept:
+        text = str((changed_kgs or {}).get(line["id"], "")).strip()
+        if not text:
+            continue
+        kg = _number(text, f"Quantity of {line['dishName']}", MAX_KG)
+        if not kg:
+            raise ValueError(f"Quantity of {line['dishName']} must be more than 0. To take it off, tick Remove.")
+        line["qtyKg"] = kg
     added = _read_quantities(added_kgs)
     dishes = {d["id"]: d for d in list_dishes(conn, invoice["franchiseId"])}
     on_invoice = {line["dishId"] for line in kept}

@@ -475,6 +475,25 @@ class TestEditInvoice:
         days = svc.shipment_days(full_db_conn, setup_data["outlet"], shift_date_key(today_key(), -6), shift_date_key(today_key(), -6))
         assert days["invoiceCount"] == 1 and days["days"][0]["date"] == shift_date_key(today_key(), -6)
 
+    def test_changing_the_quantity_of_an_item_reprices_it_at_the_same_rate(self, full_app, full_db_conn, setup_data):
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="5")
+        before = svc.get_invoice(full_db_conn, inv_id)
+        line = before["lines"][0]
+        client = _client(full_app, full_db_conn)
+        page = client.get(f"/franchise/invoices/{inv_id}/edit").get_data(as_text=True)
+        assert f'name="qty_{line["id"]}"' in page and 'value="5"' in page
+        _post(client, f"/franchise/invoices/{inv_id}/edit", gst="0", **{f"qty_{line['id']}": "8"})
+        after = svc.get_invoice(full_db_conn, inv_id)
+        assert [(l["qtyKg"], l["ratePerKg"]) for l in after["lines"]] == [(8, line["ratePerKg"])]
+        assert after["total"] == after["lines"][0]["amount"] == round(8 * line["ratePerKg"], 2)
+
+    @pytest.mark.parametrize("bad", ["0", "-2", "abc"])
+    def test_a_bad_quantity_changes_nothing(self, full_app, full_db_conn, setup_data, bad):
+        inv_id = _make_invoice(full_db_conn, setup_data, idli="5")
+        line = svc.get_invoice(full_db_conn, inv_id)["lines"][0]
+        _post(_client(full_app, full_db_conn), f"/franchise/invoices/{inv_id}/edit", gst="0", **{f"qty_{line['id']}": bad})
+        assert [l["qtyKg"] for l in svc.get_invoice(full_db_conn, inv_id)["lines"]] == [5]
+
     def test_cannot_remove_every_item_and_nothing_changes(self, full_app, full_db_conn, setup_data):
         inv_id = _make_invoice(full_db_conn, setup_data, idli="2")
         line = svc.get_invoice(full_db_conn, inv_id)["lines"][0]
