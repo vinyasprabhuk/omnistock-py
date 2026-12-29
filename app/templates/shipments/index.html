@@ -1,4 +1,28 @@
 {% extends "base.html" %}
+{# dishes are in kg; grocery and utility quantities (only counted when filtered) are shown beside them #}
+{% macro qty_cell(kg, other) %}{% if kg and other %}{{ kg | fmt }} kg + {{ other | fmt }}{% elif other %}{{ other | fmt }}{% else %}{{ kg | fmt }}{% endif %}{% endmacro %}
+{# one invoice's items and totals; ticked rows are highlighted when item_key is given #}
+{% macro invoice_items(sections, subtotal, gst_rate, gst_amount, total, total_label, gst_labels, picked=(), item_key=none) %}
+    <div class="table-wrap" style="margin-top:8px;">
+      <table>
+        <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>
+        <tbody>
+          {% for s in sections %}
+          <tr class="invoice-section"><td colspan="4"><strong>{{ s.title }}</strong></td></tr>
+          {% for l in s.lines %}
+          <tr{% if item_key and item_key(l.dishName) in picked %} class="is-picked"{% endif %}><td>{{ l.dishName }}</td><td class="num">{{ l | line_qty }}</td><td class="num">{{ l.ratePerKg | money_grouped }}</td><td class="num">{{ l.amount | money_grouped }}</td></tr>
+          {% endfor %}
+          <tr><td colspan="3" class="num text-muted">{{ s.title }} subtotal (before GST)</td><td class="num"><strong>{{ s.subtotal | money_grouped }}</strong></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <table class="totals-table" style="margin-top:6px;">
+      <tr><td>Before GST</td><td class="num">{{ subtotal | money_grouped }}</td></tr>
+      <tr><td>GST ({{ gst_labels[gst_rate | int] if (gst_rate | int) in gst_labels else gst_rate }})</td><td class="num">{{ gst_amount | money_grouped }}</td></tr>
+      <tr><td>{{ total_label }}</td><td class="num">{{ total | money_grouped }}</td></tr>
+    </table>
+{% endmacro %}
 {% block title %}Shipments - {{ branding.appName }}{% endblock %}
 {% block content %}
 <h1>{{ outlet.name ~ ' ' if is_franchisee and outlet else '' }}Shipments</h1>
@@ -52,6 +76,16 @@
     <a class="btn btn-sm" href="{{ q.url }}">{{ q.label }}</a>
     {% endfor %}
   </div>
+  {% if chips %}
+  <div class="flex-row item-chips" style="margin-top:12px;">
+    <span class="text-muted" style="font-size:0.8rem;">Showing:</span>
+    {% for chip in chips %}
+    <span class="item-chip">{{ chip.name }} <a href="{{ chip.url }}" aria-label="Remove {{ chip.name }}" title="Remove {{ chip.name }}">&times;</a></span>
+    {% endfor %}
+    <a href="{{ show_all_url }}" style="font-size:0.85rem;">Clear all</a>
+  </div>
+  <p class="text-muted" style="margin:8px 0 0;font-size:0.82rem;">Amounts and quantities count only {{ 'this item' if chips | length == 1 else 'these items' }}. Each invoice below lists {{ 'it' if chips | length == 1 else 'them' }}; press View full invoice to see everything on it.</p>
+  {% endif %}
 </div>
 
 {% if outlet %}
@@ -65,10 +99,6 @@
     {% if outlet.gstNumber %}<div><div class="stat-label">GST number</div>{{ outlet.gstNumber }}</div>{% endif %}
   </div>
 </div>
-{% endif %}
-
-{% if picked %}
-<p style="margin:0 0 10px;">Showing only <strong>{{ picked_names | join(', ') }}</strong>: the amounts, charts and invoices below count just {{ 'this item' if picked | length == 1 else 'these items' }}. <a href="{{ show_all_url }}">Show all items</a></p>
 {% endif %}
 
 <div class="card-grid card-grid-4 stat-fit stat-nine" style="margin-bottom:18px;">
@@ -95,8 +125,20 @@
     <div class="stat-value">{{ data.invoiceCount }}</div>
   </div>
   <div class="card stat">
-    <div class="stat-label">Kg sent</div>
-    <div class="stat-value">{{ data.kg | fmt }}</div>
+    <div class="stat-label">Kg / Qty sent</div>
+    {% if picked and item_qty | length == 1 %}
+    <div class="stat-value">{{ item_qty[0].qty | fmt }} {{ item_qty[0].unit }}</div>
+    {% elif not picked %}
+    <div class="stat-value">{{ data.kg | fmt }} kg</div>
+    {% elif not item_qty %}
+    <div class="stat-value">0</div>
+    {% endif %}
+    {% if item_qty and (not picked or item_qty | length > 1) %}
+    <details class="qty-items"{{ ' open' if picked else '' }}>
+      <summary>Item-wise ({{ item_qty | length }})</summary>
+      <ul>{% for i in item_qty %}<li><span>{{ i.name }}</span> <strong>{{ i.qty | fmt }} {{ i.unit }}</strong></li>{% endfor %}</ul>
+    </details>
+    {% endif %}
   </div>
   <div class="card stat">
     <div class="stat-label">Not yet paid</div>
@@ -149,8 +191,8 @@
           <th class="num" rowspan="2">GST</th>
         </tr>
         <tr>
-          {% for n in shipment_names %}<th class="num">Kg</th><th class="num">Spend</th>{% endfor %}
-          <th class="num">Kg</th><th class="num">Spend</th>
+          {% for n in shipment_names %}<th class="num">{{ 'Kg / Qty' if picked else 'Kg' }}</th><th class="num">Spend</th>{% endfor %}
+          <th class="num">{{ 'Kg / Qty' if picked else 'Kg' }}</th><th class="num">Spend</th>
           <th class="num">Food</th><th class="num">Lunch</th><th class="num">Utility and groceries</th>
         </tr>
       </thead>
@@ -161,10 +203,10 @@
             {% for part, amount in day.split.items() %}<small class="show-phone text-muted nowrap">{{ 'Utility' if part == 'Utility and groceries' else part }} {{ amount | money_grouped }}</small>{% endfor %}</td>
           {% for n in shipment_names %}
           {% set p = day.parts[n] %}
-          <td class="num">{{ p.kg | fmt if p.count else '&ndash;' | safe }}</td>
+          <td class="num">{% if p.count %}{{ qty_cell(p.kg, p.otherQty) }}{% else %}&ndash;{% endif %}</td>
           <td class="num">{{ p.total | money_grouped if p.count else '&ndash;' | safe }}</td>
           {% endfor %}
-          <td class="num"><strong>{{ day.kg | fmt }}</strong></td>
+          <td class="num"><strong>{{ qty_cell(day.kg, day.otherQty) }}</strong></td>
           <td class="num"><strong>{{ day.total | money_grouped }}</strong></td>
           {% for amount in day.split.values() %}<td class="num">{{ amount | money_grouped if amount else '&ndash;' | safe }}</td>{% endfor %}
           <td class="num text-muted">{{ day.gstAmount | money_grouped }}</td>
@@ -174,10 +216,10 @@
           <td><strong>Total</strong>
             {% for part in part_totals %}<small class="show-phone text-muted nowrap">{{ ('Food', 'Lunch', 'Utility')[loop.index0] }} {{ part.total | money_grouped }}</small>{% endfor %}</td>
           {% for n in shipment_names %}
-          <td class="num"><strong>{{ ship_totals[n].kg | fmt }}</strong></td>
+          <td class="num"><strong>{{ qty_cell(ship_totals[n].kg, ship_totals[n].otherQty) }}</strong></td>
           <td class="num"><strong>{{ ship_totals[n].total | money_grouped }}</strong></td>
           {% endfor %}
-          <td class="num"><strong>{{ data.kg | fmt }}</strong></td>
+          <td class="num"><strong>{{ qty_cell(data.kg, data.otherQty) }}</strong></td>
           <td class="num"><strong>{{ data.total | money_grouped }}</strong></td>
           {% for part in part_totals %}<td class="num"><strong>{{ part.total | money_grouped }}</strong></td>{% endfor %}
           <td class="num text-muted">{{ data.gstAmount | money_grouped }}</td>
@@ -192,7 +234,7 @@
   <summary>
     <div class="flex-row" style="justify-content:space-between;align-items:baseline;">
       <h2 style="margin:0;">{{ day.weekday }}, {{ day.date }}</h2>
-      <strong>{{ day.total | money_grouped }}</strong>
+      <strong>{{ day.total | money_grouped }}{% if picked %} <span class="text-muted" style="font-weight:400;font-size:0.8rem;">ticked items</span>{% endif %}</strong>
     </div>
     <p class="text-muted" style="margin:4px 0 0;">{% for title, amount in day.split.items() %}{{ title }}: <strong>{{ amount | money_grouped }}</strong>{% if not loop.last %} &middot; {% endif %}{% endfor %}</p>
     <span class="day-toggle">{{ day.invoices | length }} invoice{{ '' if day.invoices | length == 1 else 's' }}</span>
@@ -211,25 +253,15 @@
         {% else %}<span class="badge badge-danger">Unpaid &middot; {{ inv.daysUnpaid }}d</span>{% endif %}
       </div>
     </div>
-    <div class="table-wrap" style="margin-top:8px;">
-      <table>
-        <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>
-        <tbody>
-          {% for s in inv.sections %}
-          <tr class="invoice-section"><td colspan="4"><strong>{{ s.title }}</strong></td></tr>
-          {% for l in s.lines %}
-          <tr><td>{{ l.dishName }}</td><td class="num">{{ l | line_qty }}</td><td class="num">{{ l.ratePerKg | money_grouped }}</td><td class="num">{{ l.amount | money_grouped }}</td></tr>
-          {% endfor %}
-          <tr><td colspan="3" class="num text-muted">{{ s.title }} subtotal (before GST)</td><td class="num"><strong>{{ s.subtotal | money_grouped }}</strong></td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    <table class="totals-table" style="margin-top:6px;">
-      <tr><td>Before GST</td><td class="num">{{ inv.subtotal | money_grouped }}</td></tr>
-      <tr><td>GST ({{ gst_labels[inv.gstRate | int] if (inv.gstRate | int) in gst_labels else inv.gstRate }})</td><td class="num">{{ inv.gstAmount | money_grouped }}</td></tr>
-      <tr><td>{{ 'Total of ticked items' if picked else 'Shipment total' }}</td><td class="num">{{ inv.total | money_grouped }}</td></tr>
-    </table>
+    {% if not picked %}
+    {{ invoice_items(inv.sections, inv.subtotal, inv.gstRate, inv.gstAmount, inv.total, 'Shipment total', gst_labels) }}
+    {% else %}
+    {{ invoice_items(inv.sections, inv.subtotal, inv.gstRate, inv.gstAmount, inv.total, 'Total of ticked items', gst_labels) }}
+    <details class="full-invoice">
+      <summary class="btn btn-sm"><span class="when-closed">View full invoice</span><span class="when-open">Hide full invoice</span></summary>
+      {{ invoice_items(inv.fullSections, inv.fullSubtotal, inv.gstRate, inv.fullGstAmount, inv.fullTotal, 'Shipment total', gst_labels, picked, item_key) }}
+    </details>
+    {% endif %}
   </div>
   {% endfor %}
 </details>

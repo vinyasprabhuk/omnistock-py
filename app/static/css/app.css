@@ -518,3 +518,21 @@ label.item-option input { flex: none; width: 18px; height: 18px; }
 .day-toggle { display: inline-block; margin-top: 6px; font-size: 0.82rem; font-weight: 600; color: var(--primary); }
 .day-toggle::after { content: " \25BE"; }
 .day-card[open] .day-toggle::after { content: " \25B4"; }
+
+/* Shipments: ticked items as removable tags, per-item quantities, and highlighted invoice rows */
+.item-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 0.82rem; font-weight: 600; }
+.item-chip a { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; font-size: 1.05rem; line-height: 1; text-decoration: none; color: var(--muted-foreground); }
+.item-chip a:hover, .item-chip a:focus { background: var(--muted); color: var(--danger); }
+.qty-items { margin-top: 6px; font-size: 0.8rem; }
+.qty-items summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+.qty-items ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 170px; overflow-y: auto; }
+.qty-items li { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+.qty-items li strong { white-space: nowrap; }
+.table-wrap tr.is-picked td { background: var(--muted); background: color-mix(in srgb, var(--primary) 14%, var(--card)); font-weight: 600; }
+
+.full-invoice { margin-top: 8px; }
+.full-invoice > summary { list-style: none; }
+.full-invoice > summary::-webkit-details-marker { display: none; }
+.full-invoice .when-open, .full-invoice[open] > summary .when-closed { display: none; }
+.full-invoice[open] > summary .when-open { display: inline; }
+.full-invoice[open] { padding: 10px; border: 1px dashed var(--border); border-radius: var(--radius); }
