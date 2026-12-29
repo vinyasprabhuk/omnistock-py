@@ -956,14 +956,36 @@ def _with_age(invoice: dict) -> dict:
     return invoice
 
 
+def _apply_dish_kinds(conn, lines: list[dict]) -> list[dict]:
+    """A line saved before its item was moved to "Grocery and utility items" still says DISH;
+    the item's own type decides, so old invoices list it with the groceries too."""
+    grocery = {r["id"] for r in conn.execute("SELECT id FROM FranchiseDish WHERE kind = ?", (KIND_GROCERY,))}
+    for line in lines:
+        if line["dishId"] in grocery:
+            line["kind"] = KIND_GROCERY
+    return lines
+
+
+def invoice_sections(lines: list[dict]) -> list[dict]:
+    """An invoice's lines in the two parts it is printed with: food first, then utility and
+    groceries, each with its own subtotal. A part with no lines is left out."""
+    sections = []
+    for title, grocery in (("Food", False), ("Utility and groceries", True)):
+        part = [l for l in lines if ((l.get("kind") or KIND_DISH) == KIND_GROCERY) == grocery]
+        if part:
+            sections.append({"title": title, "lines": part, "subtotal": _money(sum(l["amount"] for l in part))})
+    return sections
+
+
 def get_invoice(conn, invoice_id) -> dict | None:
     ensure_schema(conn)
     row = conn.execute("SELECT * FROM FranchiseInvoice WHERE id = ?", (invoice_id,)).fetchone()
     if row is None:
         return None
     invoice = _with_age(dict(row))
-    invoice["lines"] = [dict(r) for r in conn.execute(
-        "SELECT * FROM FranchiseInvoiceLine WHERE invoiceId = ? ORDER BY sortOrder, dishName COLLATE NOCASE", (invoice_id,))]
+    invoice["lines"] = _apply_dish_kinds(conn, [dict(r) for r in conn.execute(
+        "SELECT * FROM FranchiseInvoiceLine WHERE invoiceId = ? ORDER BY sortOrder, dishName COLLATE NOCASE", (invoice_id,))])
+    invoice["sections"] = invoice_sections(invoice["lines"])
     return invoice
 
 
@@ -1366,6 +1388,8 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str) 
                 f"SELECT * FROM FranchiseInvoiceLine WHERE invoiceId IN ({marks}) ORDER BY sortOrder, dishName COLLATE NOCASE",
                 [i["id"] for i in invoices]):
             lines.setdefault(row["invoiceId"], []).append(dict(row))
+        for invoice_lines in lines.values():
+            _apply_dish_kinds(conn, invoice_lines)
 
     days: dict[str, dict] = {}
     for inv in invoices:

@@ -507,3 +507,51 @@ class TestRepriceAtAGivenMargin:
         assert "Margin % must be a number" in client.get("/admin/franchise/reprice?margin=abc").get_data(as_text=True)
         html = _post(client, "/admin/franchise/reprice", confirm="yes", ids=[inv_id], margin="-5").get_data(as_text=True)
         assert "Margin %" in html and svc.get_invoice(full_db_conn, inv_id)["total"] != 838.0
+
+
+class TestInvoiceFoodAndGrocerySections:
+    LINES = [{"dishId": "a", "dishName": "Sambar", "kind": "DISH", "qtyKg": 2, "ratePerKg": 100.0, "amount": 200.0},
+             {"dishId": "b", "dishName": "Parcel cover", "kind": "GROCERY", "qtyKg": 10, "ratePerKg": 2.5, "amount": 25.0},
+             {"dishId": "c", "dishName": "Rasam", "kind": "DISH", "qtyKg": 1, "ratePerKg": 80.5, "amount": 80.5}]
+
+    def invoice(self):
+        return {"invoiceNumber": "INV-0001", "invoiceDate": "2026-12-01", "franchiseName": "Outlet", "location": "",
+                "shipmentName": "Morning", "lines": self.LINES, "subtotal": 305.5, "gstRate": 0, "gstAmount": 0.0,
+                "total": 305.5, "paymentStatus": "UNPAID"}
+
+    def test_food_comes_first_and_each_part_has_its_subtotal(self):
+        from app.services.franchise import invoice_sections
+        parts = invoice_sections(self.LINES)
+        assert [(p["title"], p["subtotal"], len(p["lines"])) for p in parts] == [
+            ("Food", 280.5, 2), ("Utility and groceries", 25.0, 1)]
+        assert [p["title"] for p in invoice_sections(self.LINES[1:2])] == ["Utility and groceries"]
+
+    def test_one_bill_in_every_download(self):
+        from app.services import franchise_export as export
+        pdf = export.build("pdf", [self.invoice()])
+        assert pdf.count(b"/Type /Page ") == 1
+        assert pdf.index(b"Food subtotal") < pdf.index(b"Parcel cover") < pdf.index(b"Utility and groceries subtotal")
+        text = export.build("csv", [self.invoice()]).decode("utf-8-sig")
+        assert text.index("Rasam") < text.index("Food subtotal") < text.index("Parcel cover")
+
+    def test_a_line_saved_before_its_item_became_grocery_is_listed_with_groceries(self, full_db_conn):
+        from app.services import franchise as svc
+        svc.ensure_schema(full_db_conn)
+        outlet = svc.create_outlet(full_db_conn, "Sections", "Here", "", "", "")
+        dish = svc.create_dish(full_db_conn, outlet, "Parcel cover", "2.5", kind=svc.KIND_GROCERY)
+        lines = svc._apply_dish_kinds(full_db_conn, [{"dishId": dish, "kind": "DISH"}])
+        assert lines[0]["kind"] == svc.KIND_GROCERY
+
+    def test_invoice_page_shows_both_headings_in_one_bill(self, full_app, full_db_conn):
+        from app.services import franchise as svc
+        client = _admin(full_app, full_db_conn)
+        svc.ensure_schema(full_db_conn)
+        outlet = svc.create_outlet(full_db_conn, "Screen", "Here", "", "", "")
+        food = svc.create_dish(full_db_conn, outlet, "Sambar", "100")
+        item = svc.create_dish(full_db_conn, outlet, "Parcel cover", "2.5", kind=svc.KIND_GROCERY)
+        shipment = svc.create_shipment(full_db_conn, "Screen shipment")
+        invoice = svc.create_invoice(full_db_conn, None, outlet, shipment, "2026-07-01", "0", {food: "2", item: "10"})
+        full_db_conn.commit()
+        html = client.get(f"/franchise/invoices/{invoice}").get_data(as_text=True)
+        assert html.index("Food subtotal") < html.index("Utility and groceries subtotal")
+        assert html.count('class="totals-table"') == 1
