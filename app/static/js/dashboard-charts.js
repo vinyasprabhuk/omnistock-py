@@ -57,6 +57,33 @@
       card.scrollIntoView({behavior: 'smooth', block: 'start'});
     }
 
+    // Shipments item filter: search within the list, clear it, and keep the count on the button.
+    document.querySelectorAll('.item-picker').forEach(function (picker) {
+      var search = picker.querySelector('.js-item-search');
+      var count = function () {
+        var n = picker.querySelectorAll('input[name="item"]:checked').length;
+        picker.querySelector('.js-item-count').textContent = n ? n + ' selected' : 'All';
+      };
+      search.addEventListener('input', function () {
+        var text = search.value.trim().toLowerCase();
+        picker.querySelectorAll('.item-group').forEach(function (group) {
+          var shown = 0;
+          group.querySelectorAll('.item-option').forEach(function (option) {
+            var match = option.textContent.toLowerCase().indexOf(text) !== -1;
+            option.hidden = !match;
+            if (match) shown += 1;
+          });
+          group.hidden = !shown;
+        });
+      });
+      search.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+      picker.querySelector('.js-item-clear').addEventListener('click', function () {
+        picker.querySelectorAll('input[name="item"]').forEach(function (box) { box.checked = false; });
+        count();
+      });
+      picker.addEventListener('change', count);
+    });
+
     // Department Spend pie chart -- each slice carries its own data
     // attributes, so no embedded JSON/index math is needed the way the
     // line charts above require.

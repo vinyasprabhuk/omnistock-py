@@ -134,6 +134,45 @@ def _trend(data: dict, part: str) -> dict:
             "averageTop": round(CHART_HEIGHT - average / top * CHART_HEIGHT, 1), "max": round(top, 2)}
 
 
+def _item_summary(data: dict, picked: list[str]) -> dict:
+    """What was spent on the picked items in the period, and which invoices have at least one of them."""
+    wanted = {svc.item_key(name): name for name in picked}
+    items = {key: {"name": name, "section": None, "qty": 0.0, "before": 0.0, "spend": 0.0, "invoices": set()}
+             for key, name in wanted.items()}
+    invoices = []
+    for day in data["days"]:
+        for inv in day["invoices"]:
+            gst = (100 + inv["gstRate"]) / 100
+            names, spend = [], 0.0
+            for line in inv["lines"]:
+                item = items.get(svc.item_key(line["dishName"]))
+                if item is None:
+                    continue
+                item["section"] = line["section"]
+                item["qty"] += line["qtyKg"]
+                item["before"] += line["amount"]
+                item["spend"] += line["amount"] * gst
+                item["invoices"].add(inv["id"])
+                spend += line["amount"] * gst
+                names.append((line["dishName"], line["qtyKg"], line["section"]))
+            if names:
+                invoices.append({"invoice": inv, "items": names, "spend": round(spend, 2)})
+    rows = [{**item, "qty": round(item["qty"], 3), "before": round(item["before"], 2),
+             "spend": round(item["spend"], 2), "invoices": len(item["invoices"])} for item in items.values()]
+    rows.sort(key=lambda r: (-r["spend"], r["name"].lower()))
+    return {"rows": rows, "invoices": invoices, "allInvoices": data["invoiceCount"],
+            "spend": round(sum(r["spend"] for r in rows), 2), "before": round(sum(r["before"] for r in rows), 2)}
+
+
+def _picked_items() -> list[str]:
+    """The item names ticked in the filter, once each."""
+    seen = {}
+    for name in request.args.getlist("item"):
+        if svc.item_key(name):
+            seen.setdefault(svc.item_key(name), name)
+    return list(seen.values())
+
+
 def _range() -> tuple[str, str]:
     return svc.parse_range(request.args.get("from"), request.args.get("to"))
 
@@ -154,11 +193,17 @@ def _render(outlet: dict | None, linked: bool = True):
         ship_totals = {n: {"kg": round(sum(d["parts"][n]["kg"] for d in data["days"]), 3),
                            "total": round(sum(d["parts"][n]["total"] for d in data["days"]), 2)} for n in names}
     trends = [{"title": title, "part": part, **_trend(data, part)} for part, title in TRENDS] if data and data["days"] else []
-    here = url_for("shipments.outlet", slug=outlet["slug"]) if outlet else url_for("shipments.index")
+    endpoint, where = ("shipments.outlet", {"slug": outlet["slug"]}) if outlet else ("shipments.index", {})
+    here = url_for(endpoint, **where)
+    picked = _picked_items()
+    quick = [{**q, "url": url_for(endpoint, **where, **{"from": q["from"], "to": q["to"]}, item=picked)} for q in _quick_ranges()]
     return render_template(
         "shipments/index.html", data=data, outlet=outlet, linked=linked, is_franchisee=is_franchisee,
         outlets=[] if is_franchisee else svc.list_outlets(conn),
-        price_list=svc.list_dishes(conn, outlet["id"]) if outlet else [], quick_ranges=_quick_ranges(),
+        price_list=svc.list_dishes(conn, outlet["id"]) if outlet else [], quick_ranges=quick,
+        item_groups=svc.item_choices(conn, outlet["id"] if outlet else None) if linked else [],
+        picked={svc.item_key(name) for name in picked}, item_key=svc.item_key,
+        picked_summary=_item_summary(data, picked) if data and picked else None,
         date_from=date_from, date_to=date_to, gst_labels=svc.GST_LABELS, here=here,
         shipment_names=names, trends=trends, ship_totals=ship_totals,
         part_totals=_part_totals(data) if data else [],
@@ -174,10 +219,10 @@ def index():
         slug = g.user.get("franchiseSlug")
         if not slug:
             return _render(None, linked=False)
-        return redirect(url_for("shipments.outlet", slug=slug, **request.args))
+        return redirect(url_for("shipments.outlet", slug=slug, **request.args.to_dict(flat=False)))
     picked = svc.get_outlet(g.conn, request.args.get("franchiseId", ""))
     if picked:
-        args = {k: v for k, v in request.args.items() if k in ("from", "to")}
+        args = {k: v for k, v in request.args.to_dict(flat=False).items() if k in ("from", "to", "item")}
         return redirect(url_for("shipments.outlet", slug=picked["slug"], **args))
     return _render(None)
 

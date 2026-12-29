@@ -1407,6 +1407,33 @@ def parse_range(date_from: str | None, date_to: str | None, default_days: int = 
     return start, end
 
 
+def item_key(name) -> str:
+    """Item names compared without caring about capitals or extra spaces."""
+    return " ".join((name or "").split()).lower()
+
+
+def item_choices(conn, franchise_id: str | None) -> list[tuple[str, list[str]]]:
+    """The item names one outlet (None: every outlet) can be filtered by, under Food, Lunch and
+    Utility and groceries: what it is supplied with now, plus anything on its past invoices."""
+    ensure_schema(conn)
+    outlet_ids = [franchise_id] if franchise_id else [o["id"] for o in list_outlets(conn)]
+    found: dict[str, tuple[str, str]] = {}
+    for outlet_id in outlet_ids:
+        for dish in list_dishes(conn, outlet_id):
+            found.setdefault(item_key(dish["name"]), (dish["section"], dish["name"]))
+    sql = ("SELECT DISTINCT l.dishId, l.dishName, l.kind FROM FranchiseInvoiceLine l "
+           "JOIN FranchiseInvoice i ON i.id = l.invoiceId WHERE i." + _LIVE)
+    params = []
+    if franchise_id:
+        sql += " AND i.franchiseId = ?"
+        params.append(franchise_id)
+    for line in _apply_dish_kinds(conn, [dict(r) for r in conn.execute(sql, params)]):
+        found.setdefault(item_key(line["dishName"]), (line["section"], line["dishName"]))
+    grouped = [(title, sorted((name for section, name in found.values() if section == title), key=str.lower))
+               for title in SECTION_TITLES]
+    return [(title, names) for title, names in grouped if names]
+
+
 def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str) -> dict:
     """What was sent, day by day, between two dates (inclusive): for each day its
     shipments (invoices) with their items, rate and amount, and what the day cost.
