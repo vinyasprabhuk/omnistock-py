@@ -484,3 +484,30 @@ tbody tr:hover td { background: var(--muted); }
   .card-grid-4.stat-fit.stat-nine { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .stat-nine > .stat:first-child { grid-column: 1 / -1; }
 }
+
+/* Shipments trend charts: side by side where there is room, one under another on phones */
+.trend-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-bottom: 18px; }
+.trend-grid > .card { display: flex; flex-direction: column; margin-bottom: 0; min-width: 0; }
+.trend-chart { display: flex; align-items: flex-start; gap: 2px; overflow-x: auto; padding-top: 4px; margin-top: auto; }
+.trend-day { flex: 1 1 0; min-width: 9px; max-width: 30px; }
+.trend-label { font-size: 0.64rem; text-align: center; line-height: 1.15; padding-top: 3px; }
+/* many days: thinner bars, so a month fits, and a date under every fifth one */
+.trend-chart.dense { gap: 1px; }
+.dense .trend-day { min-width: 6px; }
+.dense .trend-label { visibility: hidden; width: 24px; margin-left: calc(50% - 12px); height: 1.6em; }
+.dense .trend-weekday { display: none; }
+.dense .trend-day:nth-child(5n+3) .trend-label { visibility: visible; }
+@media (min-width: 900px) { .trend-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media print { .trend-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+/* Shipments item filter: a button that opens a list of tick boxes */
+.item-picker > summary { list-style: none; cursor: pointer; }
+.item-picker > summary::-webkit-details-marker { display: none; }
+.item-picker[open] { flex-basis: 100%; }
+.item-panel { margin-top: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.item-list { max-height: 300px; overflow-y: auto; }
+.item-group { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 12px; border: 0; margin: 0 0 8px; padding: 0; min-width: 0; }
+.item-group legend { font-weight: 700; font-size: 0.8rem; padding: 0; margin-bottom: 4px; }
+label.item-option { display: flex; align-items: center; gap: 8px; margin: 0; padding: 5px 0; font-weight: 400; }
+label.item-option input { flex: none; width: 18px; height: 18px; }
+.item-option[hidden], .item-group[hidden] { display: none; }

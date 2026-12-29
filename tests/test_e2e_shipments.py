@@ -365,3 +365,35 @@ def test_day_by_day_splits_food_from_utility_and_groceries(full_app, full_db_con
     day = page.split("Day by day", 1)[1]
     assert "Split of total" in day and "Food subtotal" in day and "Utility and groceries subtotal" in day
     assert "Utility and groceries: \u20b92,100.00" in day  # 2 x 1000 + 5% GST
+
+
+def test_filtering_by_items_shows_their_spend_and_invoice_count(full_app, full_db_conn, setup_data, shipped):  # noqa: F811
+    outlet = setup_data["tnagar"]
+    cylinder = svc.create_dish(full_db_conn, outlet, "Cylinder", "1000", kind=svc.KIND_GROCERY)
+    user = make_user(full_db_conn, "ADMIN", None)[0]
+    shipment = svc.list_shipments(full_db_conn)[0]["id"]
+    svc.create_invoice(full_db_conn, user, outlet, shipment, today_key(), "5", {cylinder: "2"})
+    client = _staff(full_app, full_db_conn, "ADMIN")
+    slug = svc.get_outlet(full_db_conn, outlet)["slug"]
+    today = today_key()
+
+    page = _text(client, f"/{slug}?from={today}&to={today}&item=Cylinder&item=kesari")
+    result = page.split("Selected items", 1)[1].split("Total spend (with GST)", 1)[0]
+    assert "Spend on these items (with GST) \u20b92,700.00" in result      # 2,100 cylinders + 600 kesari
+    assert "Invoices with these items 2 out of 2" in result
+    assert "Cylinder 1 2 \u20b92,100.00" in result and "kesari 1 2 kg \u20b9600.00" in result.replace("Kesari", "kesari")
+
+    one = _text(client, f"/{slug}?from={today}&to={today}&item=Cylinder")
+    assert "Invoices with these items 1 out of 2" in one
+    assert "Selected items" not in _text(client, f"/{slug}?from={today}&to={today}")
+
+    # picking the outlet in the filter keeps the ticked items on the outlet's own address
+    moved = client.get(f"/shipments?franchiseId={outlet}&from={today}&to={today}&item=Cylinder&item=Kesari")
+    assert moved.status_code == 302
+    assert "item=Cylinder" in moved.headers["Location"] and "item=Kesari" in moved.headers["Location"]
+
+
+def test_a_franchisee_can_only_filter_their_own_items(full_app, full_db_conn, setup_data, shipped):  # noqa: F811
+    client = _franchisee(full_app, full_db_conn, setup_data["tnagar"])
+    page = _text(client, f"/shipments?item=Kesari&item=Sambar")
+    assert "Selected items" in page and "Invoices with these items 1 out of 1" in page
