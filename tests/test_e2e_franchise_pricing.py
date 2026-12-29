@@ -420,6 +420,21 @@ class TestShipmentsTwoTrends:
         assert "Utility and groceries: \u20b9262.50" in grocery    # 250.00 + 5% GST
         assert "1,037.40" in html                                   # the two together: the invoice total
 
+    def test_the_cards_show_food_and_groceries_separately(self, full_app, full_db_conn):
+        d = _setup(full_db_conn)
+        cover = svc.create_dish(full_db_conn, d["outlet"], "Parcel cover", "2.5", kind=svc.KIND_GROCERY)
+        user = make_user(full_db_conn, "ADMIN", None)[0]
+        for day in ("2026-12-05", "2026-12-06"):
+            svc.create_invoice(full_db_conn, user, d["outlet"], d["shipment"], day, "5", {d["dish"]: "10", cover: "100"})
+        client = _admin(full_app, full_db_conn)
+        html = client.get("/shipments?from=2026-12-05&to=2026-12-06").get_data(as_text=True)
+        cards = html[html.index("Total spend (with GST)"):html.index("Before GST")]
+        assert "2,074.80" in cards                                                  # the total
+        assert "Food cost (with GST)" in cards and "1,549.80" in cards              # 2 x 774.90
+        assert "Utility and groceries (with GST)" in cards and "525.00" in cards    # 2 x 262.50
+        empty = client.get("/shipments?from=2026-11-01&to=2026-11-02")
+        assert empty.status_code == 200 and "Food cost (with GST)" in empty.get_data(as_text=True)
+
     def test_a_period_without_groceries_says_so(self, full_app, full_db_conn):
         d = _setup(full_db_conn)
         user = make_user(full_db_conn, "ADMIN", None)[0]

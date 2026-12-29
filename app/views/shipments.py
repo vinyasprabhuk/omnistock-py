@@ -73,6 +73,13 @@ def _part_spend(inv: dict) -> dict[str, float]:
     return {FOOD: food, GROCERY: round(inv["total"] - food, 2)}
 
 
+def _part_totals(data: dict) -> list[dict]:
+    """The period's food cost and utility/groceries spend, GST included; together they are the total spend."""
+    splits = [_part_spend(inv) for day in data["days"] for inv in day["invoices"]]
+    return [{"title": title, "total": round(sum(s[part] for s in splits), 2)}
+            for part, title in ((FOOD, "Food cost"), (GROCERY, GROCERY))]
+
+
 def _trend(data: dict, part: str) -> dict:
     """One bar per date: what that day's shipments cost for one part (food, or utility and groceries),
     GST included. Dates with none show as empty; the dashed line is the average of the dates that had some."""
@@ -136,6 +143,7 @@ def _render(outlet: dict | None, linked: bool = True):
         price_list=svc.list_dishes(conn, outlet["id"]) if outlet else [], quick_ranges=_quick_ranges(),
         date_from=date_from, date_to=date_to, gst_labels=svc.GST_LABELS, here=here,
         shipment_names=names, trends=trends, ship_totals=ship_totals,
+        part_totals=_part_totals(data) if data else [],
     )
 
 
