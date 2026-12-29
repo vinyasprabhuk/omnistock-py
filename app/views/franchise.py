@@ -235,7 +235,7 @@ def edit(invoice_id: str):
     if request.method == "POST":
         try:
             svc.update_invoice(conn, invoice_id, request.form.get("gst", "0"), set(_prefixed("remove_")),
-                               _prefixed("add_"), request.form.get("invoiceDate"))
+                               _prefixed("add_"), request.form.get("invoiceDate"), changed_kgs=_prefixed("qty_"))
         except ValueError as e:
             flash(str(e), "error")
             return redirect(url_for("franchise.edit", invoice_id=invoice_id))
