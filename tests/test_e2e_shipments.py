@@ -352,3 +352,16 @@ class TestOutletAddresses:
         for path, marker in (("/dashboard", "Period"), ("/admin", "Franchise Setup"), ("/franchise", "Franchise Transfer"),
                              ("/tracker", "Tracker")):
             assert marker in admin.get(path).get_data(as_text=True), path
+
+
+def test_day_by_day_splits_food_from_utility_and_groceries(full_app, full_db_conn, setup_data, shipped):  # noqa: F811
+    outlet = setup_data["tnagar"]
+    cylinder = svc.create_dish(full_db_conn, outlet, "Cylinder", "1000", kind=svc.KIND_GROCERY)
+    user = make_user(full_db_conn, "ADMIN", None)[0]
+    shipment = svc.list_shipments(full_db_conn)[0]["id"]
+    svc.create_invoice(full_db_conn, user, outlet, shipment, today_key(), "5", {cylinder: "2"})
+    client = _staff(full_app, full_db_conn, "ADMIN")
+    page = _text(client, f"/{svc.get_outlet(full_db_conn, outlet)['slug']}")
+    day = page.split("Day by day", 1)[1]
+    assert "Split of total" in day and "Food subtotal" in day and "Utility and groceries subtotal" in day
+    assert "Utility and groceries: \u20b92,100.00" in day  # 2 x 1000 + 5% GST

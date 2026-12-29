@@ -80,6 +80,16 @@ def _part_totals(data: dict) -> list[dict]:
             for part, title in ((FOOD, "Food cost"), (GROCERY, GROCERY))]
 
 
+def _split_parts(data: dict) -> None:
+    """Gives every day its food cost and utility/groceries spend, and every invoice its item list in those two parts."""
+    for day in data["days"]:
+        splits = []
+        for inv in day["invoices"]:
+            inv["sections"] = svc.invoice_sections(inv["lines"])
+            splits.append(_part_spend(inv))
+        day["split"] = {part: round(sum(s[part] for s in splits), 2) for part in (FOOD, GROCERY)}
+
+
 def _trend(data: dict, part: str) -> dict:
     """One bar per date: what that day's shipments cost for one part (food, or utility and groceries),
     GST included. Dates with none show as empty; the dashed line is the average of the dates that had some."""
@@ -133,6 +143,7 @@ def _render(outlet: dict | None, linked: bool = True):
     ship_totals = {}
     if data:
         _split_days(data, names)
+        _split_parts(data)
         ship_totals = {n: {"kg": round(sum(d["parts"][n]["kg"] for d in data["days"]), 3),
                            "total": round(sum(d["parts"][n]["total"] for d in data["days"]), 2)} for n in names}
     trends = [{"title": title, "part": part, **_trend(data, part)} for part, title in TRENDS] if data and data["days"] else []
