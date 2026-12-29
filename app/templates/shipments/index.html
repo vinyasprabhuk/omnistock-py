@@ -109,7 +109,7 @@
 
 <div class="card">
   <h2>Day by day</h2>
-  <p class="text-muted" style="font-size:0.85rem;">{{ shipment_names | join(' + ') }} = total shipment for the date.</p>
+  <p class="text-muted" style="font-size:0.85rem;">{{ shipment_names | join(' + ') }} = total shipment for the date. Food + utility and groceries = the same total, GST included.</p>
   <div class="table-wrap">
     <table>
       <thead>
@@ -117,17 +117,21 @@
           <th rowspan="2">Date</th>
           {% for n in shipment_names %}<th class="num" colspan="2" style="text-align:center;">{{ n }}</th>{% endfor %}
           <th class="num" colspan="2" style="text-align:center;">Total shipment</th>
+          <th class="num" colspan="2" style="text-align:center;">Split of total</th>
           <th class="num" rowspan="2">GST</th>
         </tr>
         <tr>
           {% for n in shipment_names %}<th class="num">Kg</th><th class="num">Spend</th>{% endfor %}
           <th class="num">Kg</th><th class="num">Spend</th>
+          <th class="num">Food</th><th class="num">Utility and groceries</th>
         </tr>
       </thead>
       <tbody>
         {% for day in data.days %}
         <tr>
-          <td><a href="#day-{{ day.date }}">{{ day.weekday }}, {{ day.date }}</a></td>
+          <td><a href="#day-{{ day.date }}">{{ day.weekday }}, {{ day.date }}</a>
+            <small class="show-phone text-muted nowrap">Food {{ day.split['Food'] | money_grouped }}</small>
+            <small class="show-phone text-muted nowrap">Utility {{ day.split['Utility and groceries'] | money_grouped }}</small></td>
           {% for n in shipment_names %}
           {% set p = day.parts[n] %}
           <td class="num">{{ p.kg | fmt if p.count else '&ndash;' | safe }}</td>
@@ -135,17 +139,20 @@
           {% endfor %}
           <td class="num"><strong>{{ day.kg | fmt }}</strong></td>
           <td class="num"><strong>{{ day.total | money_grouped }}</strong></td>
+          {% for amount in day.split.values() %}<td class="num">{{ amount | money_grouped if amount else '&ndash;' | safe }}</td>{% endfor %}
           <td class="num text-muted">{{ day.gstAmount | money_grouped }}</td>
         </tr>
         {% endfor %}
         <tr>
-          <td><strong>Total</strong></td>
+          <td><strong>Total</strong>
+            {% for part in part_totals %}<small class="show-phone text-muted nowrap">{{ 'Food' if loop.first else 'Utility' }} {{ part.total | money_grouped }}</small>{% endfor %}</td>
           {% for n in shipment_names %}
           <td class="num"><strong>{{ ship_totals[n].kg | fmt }}</strong></td>
           <td class="num"><strong>{{ ship_totals[n].total | money_grouped }}</strong></td>
           {% endfor %}
           <td class="num"><strong>{{ data.kg | fmt }}</strong></td>
           <td class="num"><strong>{{ data.total | money_grouped }}</strong></td>
+          {% for part in part_totals %}<td class="num"><strong>{{ part.total | money_grouped }}</strong></td>{% endfor %}
           <td class="num text-muted">{{ data.gstAmount | money_grouped }}</td>
         </tr>
       </tbody>
@@ -159,6 +166,7 @@
     <h2 style="margin:0;">{{ day.weekday }}, {{ day.date }}</h2>
     <strong>{{ day.total | money_grouped }}</strong>
   </div>
+  <p class="text-muted" style="margin:4px 0 0;">{% for title, amount in day.split.items() %}{{ title }}: <strong>{{ amount | money_grouped }}</strong>{% if not loop.last %} &middot; {% endif %}{% endfor %}</p>
   {% for inv in day.invoices %}
   <div style="margin-top:16px;">
     <div class="flex-row" style="justify-content:space-between;align-items:center;">
@@ -177,8 +185,12 @@
       <table>
         <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>
         <tbody>
-          {% for l in inv.lines %}
+          {% for s in inv.sections %}
+          <tr class="invoice-section"><td colspan="4"><strong>{{ s.title }}</strong></td></tr>
+          {% for l in s.lines %}
           <tr><td>{{ l.dishName }}</td><td class="num">{{ l | line_qty }}</td><td class="num">{{ l.ratePerKg | money_grouped }}</td><td class="num">{{ l.amount | money_grouped }}</td></tr>
+          {% endfor %}
+          <tr><td colspan="3" class="num text-muted">{{ s.title }} subtotal (before GST)</td><td class="num"><strong>{{ s.subtotal | money_grouped }}</strong></td></tr>
           {% endfor %}
         </tbody>
       </table>
