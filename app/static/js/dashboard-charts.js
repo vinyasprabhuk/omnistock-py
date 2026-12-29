@@ -57,6 +57,17 @@
       card.scrollIntoView({behavior: 'smooth', block: 'start'});
     }
 
+    // Shipments: a date in the Day by day table opens that day; printing opens every day.
+    document.querySelectorAll('a[href^="#day-"]').forEach(function (link) {
+      link.addEventListener('click', function () {
+        var day = document.getElementById(link.getAttribute('href').slice(1));
+        if (day) day.open = true;
+      });
+    });
+    window.addEventListener('beforeprint', function () {
+      document.querySelectorAll('details.day-card').forEach(function (day) { day.open = true; });
+    });
+
     // Shipments item filter: search within the list, clear it, and keep the count on the button.
     document.querySelectorAll('.item-picker').forEach(function (picker) {
       var search = picker.querySelector('.js-item-search');

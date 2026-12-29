@@ -1434,11 +1434,15 @@ def item_choices(conn, franchise_id: str | None) -> list[tuple[str, list[str]]]:
     return [(title, names) for title, names in grouped if names]
 
 
-def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str) -> dict:
+def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str, only_items: set[str] | None = None) -> dict:
     """What was sent, day by day, between two dates (inclusive): for each day its
     shipments (invoices) with their items, rate and amount, and what the day cost.
     franchise_id limits it to one outlet; None means every outlet. Spend is the
-    invoice total, GST included."""
+    invoice total, GST included.
+
+    only_items (item_key names) limits everything to those items: each invoice keeps
+    just their lines, its subtotal, GST and total are worked out from those, and an
+    invoice with none of them is left out. Nothing saved is changed."""
     ensure_schema(conn)
     where, params = ["invoiceDate >= ?", "invoiceDate <= ?", _LIVE], [date_from, date_to]
     if franchise_id:
@@ -1456,6 +1460,14 @@ def shipment_days(conn, franchise_id: str | None, date_from: str, date_to: str) 
             lines.setdefault(row["invoiceId"], []).append(dict(row))
         for invoice_lines in lines.values():
             _apply_dish_kinds(conn, invoice_lines)
+
+    if only_items:
+        for inv in invoices:
+            lines[inv["id"]] = [l for l in lines.get(inv["id"], []) if item_key(l["dishName"]) in only_items]
+            inv["subtotal"] = _money(sum(l["amount"] for l in lines[inv["id"]]))
+            inv["gstAmount"] = _money(inv["subtotal"] * inv["gstRate"] / 100)
+            inv["total"] = _money(inv["subtotal"] + inv["gstAmount"])
+        invoices = [inv for inv in invoices if lines[inv["id"]]]
 
     days: dict[str, dict] = {}
     for inv in invoices:
