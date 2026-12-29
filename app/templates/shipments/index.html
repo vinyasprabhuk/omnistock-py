@@ -77,9 +77,13 @@
 {% if not data.days %}
 <div class="card"><p class="text-muted" style="margin:0;">No shipments between {{ date_from }} and {{ date_to }}.</p></div>
 {% else %}
+{% for trend in trends %}
 <div class="card">
-  <h2 style="margin-bottom:2px;">Daily spend trend</h2>
-  <p class="text-muted" style="font-size:0.85rem;margin-top:0;">Each bar is one date: the total spend of everything shipped that day, GST included. The dashed line is the average for the dates that had shipments ({{ trend.average | money_grouped }}). Hover a bar for the numbers.</p>
+  <h2 style="margin-bottom:2px;">{{ trend.title }}</h2>
+  {% if not trend.sum %}
+  <p class="text-muted" style="margin:0;">No {{ trend.part | lower }} items were shipped in this period.</p>
+  {% else %}
+  <p class="text-muted" style="font-size:0.85rem;margin-top:0;">{{ trend.part }} for the period: <strong>{{ trend.sum | money_grouped }}</strong>, GST included. Each bar is one date. The dashed line is the average for the dates that had {{ trend.part | lower }} ({{ trend.average | money_grouped }}). Hover a bar for the numbers.</p>
   <div class="js-bar-chart" style="display:flex;align-items:flex-start;gap:4px;overflow-x:auto;padding-top:4px;position:relative;">
     {% for d in trend.days %}
     <div style="flex:0 0 auto;width:{{ 26 if trend.days | length <= 31 else 18 }}px;">
@@ -93,7 +97,9 @@
     {% endfor %}
   </div>
   <p class="text-muted" style="font-size:0.78rem;margin:6px 0 0;">Tallest bar: {{ trend.max | money_grouped }}.</p>
+  {% endif %}
 </div>
+{% endfor %}
 
 <div class="card">
   <h2>Day by day</h2>
