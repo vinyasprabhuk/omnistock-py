@@ -250,7 +250,7 @@
           <tr>
             <td><input type="checkbox" name="ids" value="{{ i.id }}" class="js-tick" aria-label="Tick {{ i.invoiceNumber }}" style="width:auto;"></td>
             <td><a href="{{ url_for('franchise.invoice', invoice_id=i.id) }}">{{ i.invoiceNumber }}</a></td>
-            <td>{{ i.invoiceDate }}</td>
+            <td class="nowrap">{{ i.invoiceDate }}</td>
             <td>{{ i.franchiseName }}</td>
             <td>{{ i.shipmentName }}</td>
             <td class="num">{{ i.lineCount }}</td>
@@ -305,7 +305,7 @@
             <tr>
               <td><input type="checkbox" name="ids" value="{{ i.id }}" aria-label="Tick {{ i.invoiceNumber }}" style="width:auto;"></td>
               <td><a href="{{ url_for('franchise.invoice', invoice_id=i.id) }}">{{ i.invoiceNumber }}</a></td>
-              <td>{{ i.invoiceDate }}</td>
+              <td class="nowrap">{{ i.invoiceDate }}</td>
               <td>{{ i.franchiseName }}</td>
               <td class="num">{{ i.lineCount }}</td>
               <td class="num">{{ i.total | money_grouped }}</td>
@@ -337,7 +337,7 @@
           {% for i in deleted_invoices %}
           <tr>
             <td><a href="{{ url_for('franchise.invoice', invoice_id=i.id) }}">{{ i.invoiceNumber }}</a></td>
-            <td>{{ i.invoiceDate }}</td>
+            <td class="nowrap">{{ i.invoiceDate }}</td>
             <td>{{ i.franchiseName }}</td>
             <td class="num">{{ i.total | money_grouped }}</td>
             <td>{{ i.deletedAt[:10] if i.deletedAt else '' }}</td>

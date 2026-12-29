@@ -1,3 +1,4 @@
+{% from "_icons.html" import nav_icon %}
 {% set header_is_light = branding.headerColor and (branding.headerColor | is_light_color) %}
 <!doctype html>
 <html lang="en" data-theme="{{ branding.themeMode if branding else 'system' }}" data-accent="{{ branding.themeColor if branding else 'navy' }}">
@@ -9,7 +10,7 @@
   <!-- PWA: makes this installable to a phone home screen (Android: real
        "Install app" prompt; iOS: Add to Home Screen via apple-touch-icon). -->
   <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="{{ branding.headerColor if branding and branding.headerColor else '#0b1f44' }}">
+  <meta name="theme-color" content="{{ branding.headerColor if branding and branding.headerColor else '#ffffff' }}">
   <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -24,11 +25,14 @@
     :root {
       --header-bg: {{ branding.headerColor }};
       --header-fg: {{ '#0b1f44' if header_is_light else '#ffffff' }};
+      --header-border: transparent;
+      --nav-active-bg: color-mix(in srgb, var(--header-fg) 16%, transparent);
+      --nav-active-fg: var(--header-fg);
     }
   </style>
   {% endif %}
 </head>
-<body>
+<body class="{{ 'has-nav' if current_user else 'no-nav' }}">
   {% if current_user %}
   <header class="app-nav">
     <input type="checkbox" id="nav-toggle" class="nav-toggle-checkbox">
@@ -43,7 +47,7 @@
         {% for entry in nav_groups %}
           {% if entry.type == 'link' %}
             <a href="{{ entry.href }}" class="{{ 'active' if request.path.startswith(entry.href) else '' }}">
-              {{ entry.label }}
+              {{ nav_icon(entry.slot or entry.href) }}<span>{{ entry.label }}</span>
               {% if entry.href == '/requirements' and pending_requirement_count %}<span class="badge badge-danger" style="margin-left:5px;">{{ pending_requirement_count }}</span>{% endif %}
               {% if entry.href == '/requirements' and approved_requirement_count %}<span class="badge badge-warning" style="margin-left:5px;" title="Approved, awaiting Issue">{{ approved_requirement_count }}</span>{% endif %}
               {% if entry.href == '/franchise' and pending_transfer_count %}<span class="badge badge-danger" style="margin-left:5px;" title="Transfers waiting for your approval">{{ pending_transfer_count }}</span>{% endif %}
@@ -60,7 +64,7 @@
               <div class="nav-dd-panel">
                 {% for item in entry['items'] %}
                   <a href="{{ item.href }}" class="{{ 'active' if request.path.startswith(item.href) else '' }}">
-                    {{ item.label }}
+                    {{ nav_icon(item.slot or item.href) }}<span>{{ item.label }}</span>
                     {% if item.href == '/requirements' and pending_requirement_count %}<span class="badge badge-danger" style="margin-left:5px;">{{ pending_requirement_count }}</span>{% endif %}
                     {% if item.href == '/requirements' and approved_requirement_count %}<span class="badge badge-warning" style="margin-left:5px;" title="Approved, awaiting Issue">{{ approved_requirement_count }}</span>{% endif %}
                   </a>
@@ -73,7 +77,7 @@
       <nav class="nav-links">
         {% for link in nav_links %}
           <a href="{{ link.href }}" class="{{ 'active' if request.path.startswith(link.href) else '' }}">
-            {{ link.label }}
+            {{ nav_icon(link.slot or link.href) }}<span>{{ link.label }}</span>
             {% if link.href == '/requirements' and pending_requirement_count %}<span class="badge badge-danger" style="margin-left:5px;">{{ pending_requirement_count }}</span>{% endif %}
             {% if link.href == '/requirements' and approved_requirement_count %}<span class="badge badge-warning" style="margin-left:5px;" title="Approved, awaiting Issue">{{ approved_requirement_count }}</span>{% endif %}
             {% if link.href == '/franchise' and pending_transfer_count %}<span class="badge badge-danger" style="margin-left:5px;" title="Transfers waiting for your approval">{{ pending_transfer_count }}</span>{% endif %}
@@ -81,6 +85,10 @@
         {% endfor %}
       </nav>
       <div class="nav-right">
+        <div class="nav-user">
+          <span class="nav-avatar">{{ (current_user.name or '?')[:1] | upper }}</span>
+          <span class="nav-user-text"><strong>{{ current_user.name }}</strong><small>{{ current_user.role.replace('_', ' ') | title }}</small></span>
+        </div>
         <label for="nav-toggle" class="nav-toggle-label" aria-label="Menu">
           <span></span><span></span><span></span>
         </label>
